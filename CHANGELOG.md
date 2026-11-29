@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- **Export a pipeline as WDL**: `export_pipeline_wdl(pipeline_id)` returns a
+  pipeline as a WDL package that runs with miniwdl outside Foundry Connect: the
+  files, the inputs you must supply, and one record per task written as a
+  placeholder with the reason. It writes nothing on a server. The WDL engine
+  must be turned on for your account and for the installation. A pipeline that
+  cannot be written as WDL is refused with its reasons, and a package too large
+  to show inline comes back as a list of file paths and sizes with a pointer to
+  the Portability tab.
 - **Launch limits for cluster apps**: `hpc_app_launch` now tells the assistant to
   read each run environment's limits (app caps for cpus, memory and wall time,
   the Longest job limit and CPU minutes per window) from the launch options,

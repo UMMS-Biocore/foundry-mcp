@@ -86,7 +86,7 @@ To connect any AI assistant to Foundry Connect, you need a Personal Access Token
 
 ---
 
-## Available Tools (55 Total)
+## Available Tools (90 Total)
 
 ### 📊 Report Management (8 tools)
 
@@ -131,7 +131,7 @@ Search and retrieve pipeline run information.
 
 ---
 
-### 🔬 Process & Pipeline Management (13 tools)
+### 🔬 Process & Pipeline Management (17 tools)
 
 Create, explore, and manage bioinformatics pipelines.
 
@@ -152,6 +152,7 @@ Create, explore, and manage bioinformatics pipelines.
 | `create_pipeline_config`    | Preview a pipeline built from processes and modules, type checking every connection (writes nothing) |
 | `create_pipeline`           | Create that pipeline, private, after the user confirms (`confirm_create`) |
 | `list_pipeline_revisions`   | List a pipeline's revisions; each has its own pipeline id |
+| `export_pipeline_wdl`       | Export a pipeline as a WDL package, with its required inputs and the reason for each placeholder task (writes nothing) |
 | `update_pipeline`           | Save a new graph over a private, unpinned pipeline in place, after the user confirms (`confirm_update`) |
 
 ---
