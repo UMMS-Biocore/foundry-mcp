@@ -75,6 +75,12 @@ INLINE_DOWNLOAD_MAX_BYTES = 5 * 1024 * 1024  # 5MB
 # model fetches in its code sandbox. delivery="inline" keeps the 5MB cap.
 AUTO_INLINE_MAX_BYTES = 48 * 1024  # 49152 bytes
 
+# Largest serialized export_pipeline_wdl result returned with file contents.
+# The whole tool result has to fit in one MCP response and in the model's
+# context, and some clients truncate a result near 100k characters. Above this
+# the tool returns each file as its path and size only.
+WDL_INLINE_MAX_CHARS = 96000
+
 # How download_file may hand a file back. "auto" keeps the size based choice,
 # "url" always mints a link, "inline" only ever returns the bytes.
 DOWNLOAD_DELIVERY_MODES = ("auto", "url", "inline")
@@ -9230,6 +9236,32 @@ def _server_refusal(error: Exception) -> Optional[dict]:
     return None
 
 
+def _portability_refusal(error: Exception) -> Optional[dict]:
+    """
+    The body of a portability export refusal (HTTP 409) behind an SDK error.
+
+    That body carries `reason`, `sentence`, `findings` and sometimes `detail`,
+    and has no `message` or `error` key, so _server_refusal finds nothing in it
+    and the SDK error names only the status. Returns the parsed body only when
+    `reason` is `grey` or `unmodelled`, so any other 409 keeps its usual handling.
+    """
+    seen = error
+    while seen is not None:
+        response = getattr(seen, "response", None) if isinstance(seen, requests.HTTPError) else None
+        if response is not None:
+            if response.status_code != 409:
+                return None
+            try:
+                body = response.json()
+            except ValueError:
+                return None
+            if isinstance(body, dict) and body.get("reason") in ("grey", "unmodelled"):
+                return body
+            return None
+        seen = seen.__cause__ or seen.__context__
+    return None
+
+
 def _git_call(method: str, endpoint: str, action: str, data: dict = None) -> str:
     """Call a git endpoint and return its JSON, raising ToolError on failure."""
     try:
@@ -9392,6 +9424,73 @@ def export_pipeline_revision(pipeline_id: int) -> str:
     return _git_call(
         "POST", f"/api/v1/pipeline/{pipeline_id}/git/export", f"exporting pipeline {pipeline_id}", {}
     )
+
+
+@mcp.tool()
+def export_pipeline_wdl(pipeline_id: int) -> str:
+    """
+    Export a pipeline as a WDL package that runs with miniwdl outside Foundry
+    Connect. This is a preview. Writes nothing on any server: the files come back
+    in the answer for you to save. (export_pipeline_revision is the tool that
+    pushes to git.)
+
+    Returns `folder`, the `files` (each with `path` and either `text` or
+    `base64` and `mode`), the `requiredInputs` the person must supply, and
+    `stubs`, one record per task written as a loud placeholder, with the findings
+    that say why. When the whole answer is too large to show, `truncated` is true
+    and each file carries only its `path` and `size`; the full package is the
+    Export as WDL button on the pipeline's Portability tab.
+
+    A pipeline that cannot be written as WDL is refused with its reasons. The
+    WDL engine must be turned on for the person's account and for the
+    installation, and the pipeline must be readable by them. A revision has its
+    own pipeline id (see list_pipeline_revisions).
+    """
+    try:
+        via_client = get_client()
+        logger.info(f"exporting pipeline {pipeline_id} as WDL")
+        package = via_client.call(
+            method="GET",
+            endpoint=f"/api/v1/portability/pipeline/{pipeline_id}/export",
+            params={"engine": "wdl", "format": "json"},
+        )
+        if not isinstance(package, dict):
+            raise ValueError("the export answered with something other than a package")
+        text = json.dumps({**package, "truncated": False})
+        if len(text) <= WDL_INLINE_MAX_CHARS:
+            return text
+        files = []
+        for entry in package.get("files") or []:
+            if isinstance(entry.get("text"), str):
+                size = len(entry["text"].encode("utf-8"))
+            else:
+                try:
+                    size = len(base64.b64decode(entry.get("base64") or ""))
+                except ValueError:
+                    size = 0
+            files.append({"path": entry.get("path"), "size": size})
+        return json.dumps(
+            {
+                **package,
+                "files": files,
+                "truncated": True,
+                "note": (
+                    "The package is too large to show here, so the files list only their paths and "
+                    "sizes. Use the Export as WDL button on the pipeline's Portability tab to "
+                    "download the full package."
+                ),
+            }
+        )
+    except Exception as e:
+        logger.error(f"Error exporting pipeline {pipeline_id} as WDL: {e}")
+        refusal = _portability_refusal(e)
+        if refusal is not None:
+            detail = {"error": refusal.get("sentence"), "status": 409, "reason": refusal["reason"]}
+            if refusal.get("detail") is not None:
+                detail["detail"] = refusal["detail"]
+            detail["findings"] = refusal.get("findings", [])
+            raise ToolError(json.dumps(detail)) from e
+        raise ToolError(json.dumps(_server_refusal(e) or {"error": str(e)})) from e
 
 
 @mcp.tool()
