@@ -86,9 +86,22 @@ To connect any AI assistant to Foundry Connect, you need a Personal Access Token
 
 ---
 
-## Available Tools (90 Total)
+## Available Tools (119 Total)
 
-### 📊 Report Management (8 tools)
+### 🧭 Getting Started & Planning (4 tools)
+
+Go from a scientific goal to a pipeline and the choices its run needs.
+
+| Tool | What It Does |
+| ---- | ------------ |
+| `get_started` | The order of tools for common tasks: starting an analysis, finding out why a run failed, finding results, or running a chain of workspace steps |
+| `list_featured_pipelines` | List the curated, ready to run pipelines |
+| `recommend_pipeline` | Suggest curated pipelines for a scientific goal, with the reason for each and a past run to copy |
+| `plan_run` | Show the choices a pipeline run needs (samples, design, genome, steps) with their values from a past run |
+
+---
+
+### 📊 Report Management (11 tools)
 
 Access and manage Foundry Connect reports and files.
 
@@ -97,17 +110,20 @@ Access and manage Foundry Connect reports and files.
 | `fetch_report`         | Get complete report data with metadata               |
 | `list_processes`       | List all processes that generated output in a report |
 | `list_files`           | List files (all or by specific process)              |
-| `download_file`        | Download a file inline, or as a link (delivery=url)  |
-| `load_file`            | View file contents directly (tabular data formatted) |
+| `download_file`        | Download a file: up to 48 KB inline, larger as a link (`delivery="url"` always returns a link) |
+| `load_file`            | Read one page of a table, or a small text file |
 | `upload_file`          | Upload files to reports                              |
 | `get_report_dirs`      | Get available directories for file uploads           |
 | `get_all_report_paths` | Get all accessible file paths in a report            |
+| `list_results` | List a finished run's outputs grouped by type (differential expression, quality control, quantification, alignments) |
+| `summarize_results` | Summarize a finished run's findings: differentially expressed genes per comparison, the strongest changes and a quality verdict |
+| `suggest_apps` | Suggest which of your installed apps to open a run's results in, and with which file (launches nothing) |
 
 ---
 
-### 🏃 Run Management (17 tools)
+### 🏃 Run Management (21 tools)
 
-Search and retrieve pipeline run information.
+Find, prepare, check, launch, follow and stop pipeline runs.
 
 | Tool        | What It Does                                              |
 | ----------- | --------------------------------------------------------- |
@@ -124,25 +140,33 @@ Search and retrieve pipeline run information.
 | `list_pipelines`      | Search every pipeline you can read                             |
 | `create_run`          | Create a new run of a pipeline; returns its form, your run environments and a proposed execution directory |
 | `list_run_environments`| Run environments you can launch a run on, with a proposed directory each |
-| `update_run`          | Save a run's inputs, processOptions, run environment, directories and name (requires permission; groupId required only if permission=15) |
+| `update_run`          | Save a run's inputs, processOptions, run environment, directories, name and executor settings before launch; send only what changes (`group_id` is required only when `permission` is 15 and the run has no saved group) |
 | `get_run_advanced_settings` | A run's container (Docker, Singularity or off), executor settings for all processes and per process overrides; writes nothing |
 | `update_run_advanced_settings` | Change those settings in place on a run not yet launched, after the user confirms (`confirm_update`) |
+| `make_sample_sheet` | Build a differential expression run's group and comparison sheets and place them where the run expects them |
+| `preflight_run` | Check a run before launch: dataset files, sample sheet paths and names, replicates, required inputs and the disk space estimate |
 | `initiate_run`        | Launch a prepared run (newrun/resumerun/rerun)                 |
+| `watch_run` | Show a run's progress: steps done, the step running now and any that failed (call it again for an update) |
+| `terminate_run` | Stop a run's jobs and mark it Terminated; cannot be undone (destructive, needs `confirm_terminate=True`) |
 
 ---
 
-### 🔬 Process & Pipeline Management (17 tools)
+### 🔬 Process & Pipeline Management (21 tools)
 
 Create, explore, and manage bioinformatics pipelines.
 
 | Tool                        | What It Does                                        |
 | --------------------------- | --------------------------------------------------- |
-| `list_all_processes`        | List all processes/pipelines in Foundry Connect          |
-| `get_process_details`       | Get detailed pipeline configuration and scripts     |
-| `get_process_revisions`     | Get version history for a pipeline                  |
-| `duplicate_process`         | Clone an existing pipeline for modification         |
-| `create_process`            | Create a new custom process/pipeline                |
+| `list_all_processes`        | Search and page the processes you can read |
+| `get_process_details`       | Get a process's full configuration, scripts and parameters |
+| `get_process_revisions`     | Get the revision history of a process |
+| `compare_process_revisions` | Show what changed between two revisions of a process, as a diff per changed file |
+| `duplicate_process`         | Copy a process so the copy can be changed on its own |
+| `create_process`            | Create a new custom process |
 | `update_process`            | Update an existing process in place, keeping port ids (with ownership guard) |
+| `list_process_script_assets` | List the R, Python or shell files attached to a process revision, with their contents |
+| `put_process_script_asset` | Attach or replace a script on a process revision; returns it to draft and is refused on a published revision |
+| `delete_process_script_asset` | Remove a script from a process revision; returns it to draft and is refused on a published revision |
 | `create_process_config`     | Generate process configuration helper               |
 | `list_process_parameters`   | List all available parameter definitions            |
 | `get_process_parameters`    | Get parameters filtered by name, type, or qualifier |
@@ -157,21 +181,44 @@ Create, explore, and manage bioinformatics pipelines.
 
 ---
 
-### 📂 Menu Group Management (3 tools)
+### 🔗 Git Repositories (9 tools)
 
-Organize processes into logical groups.
+Export processes and pipelines to git, and import them from git. Connecting and
+exporting need write permission on the process or pipeline. Imported code has not
+been reviewed on your installation, so run the matching check first and import only
+after the user agrees.
+
+| Tool | What It Does |
+| ---- | ------------ |
+| `connect_process_repository` | Connect a process to its git repository (https only); the repository URL cannot be changed later |
+| `export_process_revision` | Commit, tag and push a process revision to its connected repository; no commit is made if nothing changed |
+| `check_process_import` | List the processes a repository publishes, or show what importing one would do (writes nothing) |
+| `import_process_from_repository` | Import the checked revision as a new process, after the user agrees (`confirm_import`) |
+| `connect_pipeline_repository` | Connect a pipeline to its git repository and folder, or replace that connection, including its stored login (https only) |
+| `get_pipeline_repository` | Read a pipeline's repository connection and last exported tag; needs write permission |
+| `export_pipeline_revision` | Push a pipeline, with every process and module it uses, to its connected repository; each gets its own tag |
+| `check_pipeline_import` | Show what importing a pipeline would do for each process, module and the pipeline itself, and whether it can be applied (writes nothing) |
+| `import_pipeline_from_repository` | Import a checked pipeline with the processes and modules it uses, after the user agrees |
+
+---
+
+### 📂 Menu Group Management (4 tools)
+
+Organize processes into groups, and find the groups pipelines are listed under.
 
 | Tool                     | What It Does                                   |
 | ------------------------ | ---------------------------------------------- |
 | `create_menu_group`      | Create new menu group for organizing processes |
-| `list_menu_groups`       | List all available menu groups                 |
-| `get_menu_group_by_name` | Find menu group ID by name                     |
+| `list_menu_groups`       | List the process menu groups |
+| `get_menu_group_by_name` | Find a process menu group's ID by name |
+| `list_pipeline_menu_groups` | List the pipeline menu groups, a separate list from the process menu groups |
 
 ---
 
-### 🚀 App Management & Launch (7 tools)
+### 🚀 App Management & Launch (9 tools)
 
-Discover and launch applications in Foundry Connect.
+Discover and launch applications in Foundry Connect, and work in a running cluster
+notebook.
 
 | Tool                     | What It Does                                                 |
 | ------------------------ | ------------------------------------------------------------ |
@@ -182,6 +229,8 @@ Discover and launch applications in Foundry Connect.
 | `hpc_app_list`           | List your cluster app launches and their states              |
 | `hpc_app_status`         | Check one cluster app launch: state, end reason and mounts   |
 | `hpc_app_stop`           | Stop a cluster app launch, after the user confirms           |
+| `app_execute` | Read, create, edit, run and delete cells, or run code, in your running cluster notebook (marimo); every call is recorded. Needs the **Run code in my cluster notebooks** permission, and each app must run on its own web origin (set up by an administrator) |
+| `app_operation_status` | Wait up to 50 seconds for an `app_execute` operation and return its result |
 
 ---
 
@@ -220,14 +269,14 @@ it in Foundry Connect and approves there. No tool can approve a job.
 | ---------------------- | ------------------------------------------------------------------- |
 | `workspace_list`       | List your workspaces, optionally on one run environment             |
 | `workspace_create`     | Create a workspace on a run environment                             |
-| `workspace_run`        | Run a command as a job; returns its `submission_key` (reuse it to retry the same job) and, when approval is needed, the approval link |
+| `workspace_run`        | Run a command as a job, or as a chain step that starts after another step ends (`after`, `when`, `hold`); returns its `submission_key` (reuse it to retry the same job) and, when approval is needed, the approval link |
 | `workspace_job_status` | Read a job by its `submission_key`                                  |
 | `get_job_result`       | Read a finished job's figure (as an image), values table (at most 500 rows), provenance blocks, exit code and output |
-| `workspace_cancel`     | Cancel a queued or running job                                      |
+| `workspace_cancel`     | Cancel a queued or running job, or a waiting chain step; steps waiting on it are skipped |
 
 ---
 
-### 🗂️ Dataset & Collection Management (7 tools)
+### 🗂️ Dataset & Collection Management (9 tools)
 
 Search and organize datasets and collections.
 
@@ -240,6 +289,8 @@ Search and organize datasets and collections.
 | `get_collection_fields`  | Get metadata schema for a collection         |
 | `create_collection`      | Create new dataset collection                |
 | `add_files_to_dataset`   | Add files to existing dataset                |
+| `prepare_samples` | Build a sample dataset from fastq paths, pairing R1 and R2 automatically and reporting any missing mate |
+| `create_dataset_from_accessions` | Build a sample dataset from public accessions (GEO, SRA, ENA, DDBJ, BioSample, ArrayExpress); the run downloads the reads |
 
 ---
 
