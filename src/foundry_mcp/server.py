@@ -9853,7 +9853,7 @@ def _reuse_stored_edges(nodes, edges, stored_nodes, stored_edges):
     for edge in stored_edges:
         try:
             saved.setdefault(_edge_identity(edge), edge)
-        except (ValueError, AttributeError):   # a stored edge that cannot be parsed is never reused
+        except (ValueError, AttributeError, IndexError):   # a stored edge that cannot be parsed is never reused
             continue
     result, input_ends = [], {}
     for edge in edges:
@@ -10003,7 +10003,8 @@ _PIPELINE_GRAPH_HELP = """
     processes: list of {"key", "process_id", "name"?, "settings"?, "x"?, "y"?}.
       Connections refer to nodes by `key`. A `key` that is `g-` plus a whole
       number of up to nine digits without leading zeros (g-5) becomes the
-      node's key; any other string is a label and gets a fresh number.
+      node's key; any other string is a label and gets a fresh number, but an
+      update refuses a saved key that is not of the `g-N` form.
     modules: list of {"key", "pipeline_id", "name"?, "settings"?, "x"?, "y"?},
       other pipelines used as nodes. `name` defaults to the module pipeline's
       name. get_pipeline_ports(pipeline_id) lists a module's inputs and
@@ -10022,11 +10023,13 @@ _PIPELINE_GRAPH_HELP = """
       a non-empty string or null, and `extension`, `launchRunCheck`,
       `launchRunId` and `mountAppFile` are strings. Unknown names are refused.
       `{}` or null means no settings. On an output, `publish` is shorthand for
-      `settings.pubWeb`; a truthy `publish` that is not a string is refused,
-      and so is one that differs from `settings.pubWeb`. When there is no saved
-      node to keep them from (always in `create_pipeline` and the preview, and
-      for a new label in an update), entries without `settings` start with
-      none (plus `publish` on an output).
+      `settings.pubWeb`. A missing, empty or null `publish` means not given. A
+      truthy `publish` that is not a string is refused, and so is a given one
+      that differs from a `pubWeb` in `settings`. A given `publish` when
+      `settings` has no `pubWeb` sets it and is not refused. When there is no
+      saved node to keep them from (always in `create_pipeline` and the
+      preview, and for a new label in an update), entries without `settings`
+      start with none (plus `publish` on an output).
     connections: list of {"from", "to", "output"?, "input"?}. Edges run from a
       process, module or pipeline input to a process, module or pipeline
       output. `output` and `input` pick a process's port by 0-based slot,
@@ -10057,12 +10060,14 @@ def get_pipeline(pipeline_id: int) -> str:
     `graph` is the same graph as the processes, modules, inputs, outputs and
     connections arguments that update_pipeline and create_pipeline take, keyed
     by node key (g-N) with every port picked by slot. Change it and pass it
-    back to save an edited graph. An entry carries its saved `settings`, and an
-    output also carries `publish`. The graph shows both `publish` and
-    `settings.pubWeb`, so to change an output's report type change both, or
-    remove `publish` and edit `settings`. To clear it, remove `publish`, remove
-    `pubWeb` from `settings`, and still send `settings`, as `{}` if nothing is
-    left. update_pipeline has the rest of the rules.
+    back to save an edited graph. An entry carries its saved `settings` when
+    it has any. An output also carries `publish` when its report type
+    (`pubWeb`) is set. The graph shows both `publish` and `settings.pubWeb`,
+    so to change an output's report type change both, or remove `publish` and
+    edit `settings`. Removing or emptying only `publish` changes nothing. To
+    clear it, remove `publish`, remove `pubWeb` from `settings`, and still
+    send `settings`, as `{}` if nothing is left. update_pipeline has the rest
+    of the rules.
     """
     try:
         via_client = get_client()
@@ -10154,8 +10159,8 @@ _CREATE_PIPELINE_CONFIG_DOC = """
       outputs, connections=[{"from": "label", "to": "smoke", "input": "inputParam"},
       {"from": "smoke", "to": "report", "output": "outputParam"}]
 
-    Show the user `connections` and `unconnected_inputs`, then call
-    create_pipeline with the same arguments and confirm_create=true.
+    Show the user `connections`, `unconnected_inputs` and any node settings,
+    then call create_pipeline with the same arguments and confirm_create=true.
 """
 
 
@@ -10185,7 +10190,7 @@ def create_pipeline_config(
         "connections": described,
         "unconnected_inputs": unconnected,
         "next_steps": [
-            "Show the user the connections and unconnected inputs.",
+            "Show the user the connections, the unconnected inputs and any node settings.",
             "create_pipeline(...) with the same arguments and confirm_create=true after the user agrees.",
         ],
     }, indent=2)
@@ -10196,9 +10201,10 @@ _CREATE_PIPELINE_DOC = """
 
     WARNING: This creates a pipeline on the Foundry Connect server. Call
     create_pipeline_config with the same arguments first, show the user its
-    connections, and set `confirm_create` to true only after they agree. The
-    graph is rebuilt and type checked from these arguments, never taken from a
-    preview. It always creates a new pipeline and never saves over one.
+    connections and any node settings, and set `confirm_create` to true only
+    after they agree. The graph is rebuilt and type checked from these
+    arguments, never taken from a preview. It always creates a new pipeline
+    and never saves over one.
 """ + _PIPELINE_GRAPH_HELP + """
     `script_pipe_header` is the pipeline header: Groovy placed before the
     workflow, such as params defaults and includes. When copying a pipeline,
@@ -10305,7 +10311,9 @@ _UPDATE_PIPELINE_DOC = """
     WARNING: This overwrites the pipeline on the Foundry Connect server in
     place: same id, same revision, and runs already made from it see the new
     graph. Call get_pipeline(pipeline_id) and create_pipeline_config with the
-    new graph first, show the user the old and new connections, and set
+    new graph first, show the user the old and new connections and every node
+    setting that will be added, changed or cleared (including settings lost
+    because a node is removed, uses a label or changes kind), and set
     `confirm_update` to true only after they agree.
 
     Refuses a pipeline that is public or shared with a group, pinned, or that
@@ -10316,33 +10324,43 @@ _UPDATE_PIPELINE_DOC = """
     The graph replaces the old one entirely: pass every process, module,
     input, output and connection the pipeline should have. The exceptions are
     the node settings and saved edge text that are kept, as described below.
-    get_pipeline's `graph`
-    holds the current graph in exactly these arguments; edit it and pass it
-    back. `name`, `summary`, `description` and `script_pipe_header` (the
-    pipeline header, Groovy placed before the workflow) change only when
-    given; every other field, the saved header included, is kept.
+    get_pipeline's `graph` holds the current graph in exactly these arguments;
+    edit it and pass it back. `name`, `summary`, `description` and
+    `script_pipe_header` (the pipeline header, Groovy placed before the
+    workflow) change only when given; every other field, the saved header
+    included, is kept.
 
-    Keys. A `g-N` key means that saved node: use any other label for a new
-    node. A `g-N` number chosen for a different node can pick up the saved
-    options of runs made from this pipeline, so use a label for an unrelated
-    node. A saved key that cannot be reused (it is not `g-N` as described
-    below) is refused: use a new label and include any settings the node
-    should have.
+    Keys. For a node that is already saved, use its `g-N` key from
+    get_pipeline. A label always makes a new node with a new number, even if
+    the node looks the same or the label is the one used to create the
+    pipeline. It keeps no saved settings or edge text, and saved options of
+    existing runs may no longer apply to it. A `g-N` key that matches no saved
+    node makes a new node with that number and no kept settings. Use a label
+    for an unrelated node: a `g-N` number that a node has or had can pick up
+    the saved options of runs made from this pipeline, and if a saved node has
+    that key now, the new node also gets its settings when the kind matches
+    and `settings` is left out. A saved key that cannot be reused (it is not
+    `g-N` as described below) is refused. Use a new label in the entry and in
+    its connections (get_pipeline can name `legacy` as `g-legacy` there), and
+    include any settings the node should have.
 
     Settings. An entry without `settings` keeps the saved settings of the node
     with that key and kind (same process id, module pipeline id, or input or
     output). `{}` or null clears them, and an object replaces every setting
     and does not merge. On an output without `settings`, a given `publish`
-    replaces the kept `pubWeb` and every other kept setting stays; a `publish`
-    left out leaves the kept `pubWeb` alone. `get_pipeline` shows both
-    `publish` and `settings.pubWeb`, so change both, or remove `publish` and
-    edit `settings`. If the values differ, the save is refused; if only `pubWeb` is
-    removed, `publish` puts it back. To clear it, remove `publish`, remove
-    `pubWeb` from `settings`, and still send `settings`, as `{}` if nothing is
-    left.
+    replaces the kept `pubWeb` and every other kept setting stays.
+    `get_pipeline` shows both `publish` and `settings.pubWeb`, so change both,
+    or remove `publish` and edit `settings`. A missing, empty or null
+    `publish` means not given, so it changes nothing: removing or emptying
+    only `publish` does not clear the report type. If `publish` is given and
+    `settings` has a different `pubWeb`, the save is refused. If only `pubWeb`
+    is removed from `settings`, a given `publish` puts it back. To clear it,
+    remove `publish`, remove `pubWeb` from `settings`, and still send
+    `settings`, as `{}` if nothing is left.
 
-    Edges: unchanged connections keep their saved edge text, unless a process
-    or module port has changed.
+    Edges: an unchanged connection between the same saved nodes (same keys and
+    kinds) keeps its saved edge text, unless a process or module port has
+    changed.
 
     Check the graph with create_pipeline_config first. The preview does not
     read the saved pipeline: it cannot show which settings or edge text an
@@ -10351,7 +10369,7 @@ _UPDATE_PIPELINE_DOC = """
     invalid kept settings).
 """ + _PIPELINE_GRAPH_HELP + """
     Returns the saved edges, the connections spelled out, `previous_edges`
-    (the graph before the save) and `kept_settings`. `kept_settings` lists, as
+    (the edges before the save) and `kept_settings`. `kept_settings` lists, as
     `key`, `name`, `kind` and `settings` (the setting names), only nodes whose
     `settings` were left out, and only settings whose saved value did not
     change; it is [] when nothing was kept. The save has already happened:
@@ -10410,7 +10428,7 @@ def update_pipeline(
     if confirm_update is not True:
         raise ToolError(json.dumps({
             "error": "confirm_update must be true. Show the user the current and new "
-                     "connections, and save only after they agree."
+                     "connections and any settings that change, and save only after they agree."
         }))
     via_client = get_client()
     pipelines = _pipelines(via_client)

@@ -197,6 +197,10 @@ class TestConfig:
         assert out["unconnected_inputs"] == []
         assert _posts(client) == []
 
+    def test_the_first_next_step_asks_to_show_the_settings_too(self):
+        out = _run(server.create_pipeline_config, _client(), name="n", pipeline_group_id=1, **GRAPH_1777)
+        assert out["next_steps"][0] == ("Show the user the connections, the unconnected inputs and any node settings.")
+
     def test_rebuilds_the_1545_graph(self):
         out = _run(server.create_pipeline_config, _client(), name="x", pipeline_group_id=1, **GRAPH_1545)
         names = {k: n["nodeName"] for k, n in out["nodes"].items()}
@@ -638,8 +642,9 @@ class TestUpdate:
     @pytest.mark.parametrize("confirm", [False, None, "true", 1])
     def test_without_consent_is_refused_before_any_request(self, confirm):
         client = _client(details=DETAILS_1777)
-        with pytest.raises(ToolError, match="confirm_update must be true"):
+        with pytest.raises(ToolError, match="confirm_update must be true") as refused:
             _run(server.update_pipeline, client, pipeline_id=1777, confirm_update=confirm, **GRAPH_1777)
+        assert "show the user the current and new connections and any settings that change" in str(refused.value).lower()
         client.call.assert_not_called()
 
     @pytest.mark.parametrize("confirm", ["true", "yes", "1", 1])
@@ -738,6 +743,20 @@ def test_an_sdk_without_node_settings_is_refused_before_any_request(monkeypatch,
     with pytest.raises(ToolError) as refused:
         _run(tool, client, **extra, **GRAPH_1777)
     assert "would drop node settings" in str(refused.value) and "1.5.0" in str(refused.value)
+    client.call.assert_not_called()
+
+
+@pytest.mark.parametrize("tool,extra", [
+    (server.create_pipeline, dict(name="n", pipeline_group_id=1, confirm_create=False)),
+    (server.update_pipeline, dict(pipeline_id=1777, confirm_update=False)),
+])
+def test_an_sdk_without_node_settings_is_refused_before_a_missing_confirmation(monkeypatch, tool, extra):
+    import viafoundry.pipelines as sdk
+    monkeypatch.setattr(sdk, "PipelineBuilder", OldBuilder)
+    client = _client(details=DETAILS_1777, created={"id": 1})
+    with pytest.raises(ToolError) as refused:
+        _run(tool, client, **extra, **GRAPH_1777)
+    assert "would drop node settings" in str(refused.value) and "must be true" not in str(refused.value)
     client.call.assert_not_called()
 
 
@@ -1079,6 +1098,55 @@ class TestUpdateSettings:
         assert post.kwargs["data"]["nodes"]["g-10"]["nodeSettings"] == INPUT_SETTINGS
         assert bad not in post.kwargs["data"]["nodes"]
 
+    @pytest.mark.parametrize("kind,param,extra", [
+        ("processes", "3017", {"process_id": 3017}),
+        ("modules", "p1777", {"pipeline_id": 1777}),
+        ("outputs", "outPro", {}),
+    ])
+    def test_a_saved_key_that_cannot_be_reused_is_refused_for_every_kind(self, kind, param, extra):
+        client = _settings_client(details=_stored(nodes={"legacy": [50, 50, param, "old", {}]}, edges=[]))
+        graph = {name: [] for name in _KINDS}
+        graph["connections"] = []
+        if kind != "processes":
+            graph["processes"] = [{"key": "check", "process_id": 3017}]
+        graph[kind] = [{"key": "legacy", **extra}]
+        with pytest.raises(ToolError) as refused:
+            _run(server.update_pipeline, client, pipeline_id=1900, confirm_update=True, **graph)
+        assert json.loads(str(refused.value))["detail"].startswith("The saved node key 'legacy' cannot be reused")
+        assert _posts(client) == []
+        assert _foreign_reads(client) == []
+
+    def test_labelled_nodes_get_numbers_above_every_saved_number_on_every_update(self):
+        graph = dict(
+            processes=[{"key": "check", "process_id": 3017}],
+            modules=[{"key": "inner", "pipeline_id": 1777}],
+            inputs=[{"key": "label"}],
+            outputs=[{"key": "report"}],
+            connections=[{"from": "label", "to": "check"}, {"from": "check", "to": "report"}],
+        )
+        client = _settings_client()
+        highest = max(int(key.split("-")[1]) for key in STORED_NODES)
+        for _ in range(2):
+            _save(client, copy.deepcopy(graph))
+            (post,) = _posts(client)
+            sent = post.kwargs["data"]
+            numbers = sorted(int(key.split("-")[1]) for key in sent["nodes"])
+            assert len(numbers) == 4 and numbers[0] > highest
+            highest = numbers[-1]
+            client = _settings_client(details=_stored(nodes=sent["nodes"], edges=sent["edges"]))
+
+    def test_a_module_with_another_pipeline_id_does_not_keep_the_saved_settings(self):
+        other = copy.deepcopy(MODULE_DETAILS)
+        other["pipeline"] = {"main_pipeline_1778": dict(other["pipeline"]["main_pipeline_1777"], id=1778)}
+        client = _settings_client(modules={1777: MODULE_DETAILS, 1778: other})
+
+        def edit(graph):
+            _drop_settings(graph)
+            _entry(graph, "modules", "g-7")["pipeline_id"] = 1778
+        out, nodes = _saved(edit, client=client)
+        assert nodes["g-7"]["param"] == "p1778" and nodes["g-7"]["nodeSettings"] == {}
+        assert "g-7" not in [entry["key"] for entry in out["kept_settings"]]
+
     def test_a_saved_key_that_cannot_be_reused_does_not_block_when_left_out(self):
         raw = {**STORED_NODES_RAW, "legacy": [50, 50, "inPro", "old", {}]}
 
@@ -1203,6 +1271,44 @@ class TestUpdateSettings:
         _, sent = _roundtrip(edit)
         assert sent["nodes"]["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
 
+    @pytest.mark.parametrize("publish", [_MISSING, "", None])
+    def test_changing_only_publish_to_nothing_does_not_clear_the_report_type(self, publish):
+        def edit(graph):
+            output = _entry(graph, "outputs", "g-9")
+            assert output["settings"] == {"pubWeb": "html"} and output["publish"] == "html"
+            if publish is _MISSING:
+                output.pop("publish")
+            else:
+                output["publish"] = publish
+        out, nodes = _saved(edit, client=_stored_with("g-9", {"pubWeb": "html"}))
+        assert nodes["g-9"]["nodeSettings"] == {"pubWeb": "html"}
+        assert out["kept_settings"] == []
+
+    @pytest.mark.parametrize("keep_key", [False, True])
+    def test_publish_on_an_input_is_not_a_setting(self, keep_key):
+        def edit(graph):
+            _drop_settings(graph)
+            if keep_key:
+                _entry(graph, "inputs", "g-5")["publish"] = "html"
+            else:
+                graph["inputs"].append({"key": "added", "publish": "html"})
+        _, nodes = _saved(edit)
+        assert nodes["g-5" if keep_key else _key_of(nodes, "added")]["nodeSettings"] == (
+            INPUT_SETTINGS if keep_key else {})
+
+    def test_publish_that_differs_from_an_empty_pub_web_is_refused(self):
+        def edit(graph):
+            _entry(graph, "outputs", "g-9").update(publish="html", settings={"pubWeb": ""})
+        assert _refused(edit) == "'g-9': publish and settings pubWeb differ ('html' and '')."
+
+    def test_a_saved_node_with_null_settings_saves_empty_settings(self):
+        raw = {key: {"nodeName": node[3], "xCoordinate": node[0], "yCoordinate": node[1], "param": node[2],
+                     "nodeSettings": copy.deepcopy(node[4])} for key, node in STORED_NODES_RAW.items()}
+        raw["g-5"]["nodeSettings"] = None
+        out, nodes = _saved(_drop_settings, client=_settings_client(details=_stored(nodes=raw)))
+        assert nodes["g-5"]["nodeSettings"] == {}
+        assert "g-5" not in [entry["key"] for entry in out["kept_settings"]]
+
     def test_publish_with_the_settings_left_out_or_cleared(self):
         def change(graph):
             output = graph["outputs"][0]
@@ -1320,8 +1426,43 @@ class TestUpdateSettings:
 
     def test_malformed_stored_edges_are_skipped(self):
         nodes = {"g-5": {"param": "inPro"}, "g-2": {"param": "3017"}, "g-9": {"param": "outPro"}}
-        stored = ["bad", "x_y", 5, _swap(STORED_EDGES[0])]
+        stored = ["bad", "x_y", 5, "-2357-0-131-5_-2356-0-637-0", _swap(STORED_EDGES[0])]
         assert server._reuse_stored_edges(nodes, STORED_EDGES, nodes, stored) == [_swap(STORED_EDGES[0]), STORED_EDGES[1]]
+
+    def test_a_connection_moved_to_another_slot_with_the_same_parameter_id_is_rebuilt(self):
+        processes = copy.deepcopy(PROCESSES)
+        processes[3017]["inputs"].append(_param(252, "text", "text", "val", "other"))
+        raw = {"g-1": [354.6, 389, "3017", "check", {}], "g-2": [82.3, 453.7, "inPro", "label", {}],
+               "g-3": [768.0, 453.7, "outPro", "report", {}]}
+        stored = ["o-inPro-1-252-2_i-3017-0-252-1", "i-outPro-1-201-3_o-3017-0-201-1"]
+        client = _settings_client(processes=processes, details=_stored(nodes=raw, edges=stored))
+
+        def edit(graph):
+            assert graph["connections"][0] == {"from": "g-2", "to": "g-1", "input": 0}
+            graph["connections"][0]["input"] = 1
+        _, sent = _roundtrip(edit, client=client)
+        assert sent["edges"] == ["o-inPro-1-252-2_i-3017-1-252-1", stored[1]]
+
+    def test_a_new_connection_takes_the_first_reused_end_of_its_input(self):
+        edges = list(EDGES_1545)
+        edges[2] = "o-inPro-1-111-9_i-2356-1-547-0"
+        edges[3] = "o-inPro-1-222-9_i-2356-2-638-0"
+
+        def edit(graph):
+            graph["processes"].append({"key": "second", "process_id": 2356})
+            graph["connections"].append({"from": "g-9", "to": "second", "input": 1})
+        client = _client(details=_details_1545(edges), created={"id": 1545})
+        _, sent = _roundtrip(edit, client=client, pipeline_id=1545)
+        assert sent["edges"][:-1] == edges
+        assert sent["edges"][-1].startswith("o-inPro-1-111-9_i-")
+
+    def test_a_process_saved_with_a_numeric_param_keeps_the_text_of_a_swapped_edge(self):
+        raw = {key: {"nodeName": node[3], "xCoordinate": node[0], "yCoordinate": node[1], "param": node[2],
+                     "nodeSettings": copy.deepcopy(node[4])} for key, node in STORED_NODES_RAW.items()}
+        raw["g-2"]["param"] = 3017
+        edges = [_swap(STORED_EDGES[0]), STORED_EDGES[1]]
+        _, sent = _roundtrip(client=_settings_client(details=_stored(nodes=raw, edges=edges)))
+        assert sent["edges"] == edges
 
     def test_a_type_mismatch_is_refused_even_when_it_is_already_stored(self):
         edges = EDGES_1545 + ["o-2356-0-385-0_i-2357-0-639-5"]
@@ -1608,6 +1749,47 @@ class TestKeptSettings:
         assert "`launchRunParam` is a non-empty string or null" in text
         assert "Unknown names are refused" in text
         assert "truthy `publish` that is not a string is refused" in text
+        assert "any other string is a label and gets a fresh number, but an update refuses a saved key that is not of the `g-N` form" in text
+        assert "A missing, empty or null `publish` means not given" in text
+        assert "and so is a given one that differs from a `pubWeb` in `settings`" in text
+        assert "A given `publish` when `settings` has no `pubWeb` sets it and is not refused" in text
+        assert "and so is one that differs from `settings.pubWeb`" not in text
+
+    def test_preview_and_create_help_ask_for_the_node_settings_too(self):
+        assert "Show the user `connections`, `unconnected_inputs` and any node settings" in _words("create_pipeline_config")
+        assert "show the user its connections and any node settings" in _words("create_pipeline")
+
+    def test_update_help_warns_about_every_settings_change(self):
+        text = _words("update_pipeline")
+        assert "every node setting that will be added, changed or cleared" in text
+        assert "settings lost because a node is removed, uses a label or changes kind" in text
+
+    def test_update_help_says_what_a_label_does(self):
+        text = _words("update_pipeline")
+        assert "For a node that is already saved, use its `g-N` key from get_pipeline" in text
+        assert "A label always makes a new node with a new number" in text
+        assert "or the label is the one used to create the pipeline" in text
+        assert "It keeps no saved settings or edge text" in text
+        assert "saved options of existing runs may no longer apply to it" in text
+        assert "A `g-N` key that matches no saved node makes a new node with that number and no kept settings" in text
+        assert "if a saved node has that key now, the new node also gets its settings when the kind matches and `settings` is left out" in text
+        assert "Use a new label in the entry and in its connections (get_pipeline can name `legacy` as `g-legacy` there)" in text
+        assert "and include any settings the node should have" in text
+
+    def test_update_help_says_what_an_empty_publish_does(self):
+        text = _words("update_pipeline")
+        assert "A missing, empty or null `publish` means not given, so it changes nothing" in text
+        assert "removing or emptying only `publish` does not clear the report type" in text
+        assert "If `publish` is given and `settings` has a different `pubWeb`, the save is refused" in text
+        assert "If only `pubWeb` is removed from `settings`, a given `publish` puts it back" in text
+        assert "If the values differ, the save is refused" not in text
+        assert "a `publish` left out leaves the kept `pubWeb` alone" not in text
+        assert text.count("puts it back") == 1
+
+    def test_update_help_says_what_previous_edges_holds(self):
+        text = _words("update_pipeline")
+        assert "`previous_edges` (the edges before the save)" in text
+        assert "the graph before the save" not in text
 
     def test_create_help_says_nothing_about_a_saved_graph(self):
         for tool in ("create_pipeline_config", "create_pipeline"):
@@ -1619,14 +1801,13 @@ class TestKeptSettings:
         text = _words("update_pipeline")
         for phrase in ("`g-N`", "`settings`", "`kept_settings`", "replaces"):
             assert phrase in text
-        assert "`g-N` key means that saved node" in text
-        assert "use any other label for a new node" in text
         assert "keeps the saved settings of the node with that key and kind" in text
         assert "`{}` or null clears them" in text
         assert "an object replaces every setting" in text
         assert "does not merge" in text
         assert "The graph replaces the old one entirely: pass every" in text
-        assert "unchanged connections keep their saved edge text" in text
+        assert ("an unchanged connection between the same saved nodes (same keys and kinds) "
+                "keeps its saved edge text") in text
         assert "unless a process or module port has changed" in text
 
     def test_update_help_names_the_exceptions_to_replacing_the_graph(self):
@@ -1650,9 +1831,8 @@ class TestKeptSettings:
     def test_update_help_says_what_to_do_about_chosen_numbers_and_saved_keys(self):
         text = _words("update_pipeline")
         assert "can pick up the saved options of runs" in text
-        assert "use a label for an unrelated node" in text
+        assert "Use a label for an unrelated node" in text
         assert "cannot be reused" in text
-        assert "use a new label and include any settings the node should have" in text
 
     def test_update_help_describes_kept_settings_in_the_returns_part(self):
         text = _words("update_pipeline")
@@ -1681,3 +1861,6 @@ class TestKeptSettings:
         assert "`publish` and `settings.pubWeb`" in text
         assert "change both" in text
         assert CLEAR_PUB_WEB in text
+        assert "An entry carries its saved `settings` when it has any" in text
+        assert "An output also carries `publish` when its report type (`pubWeb`) is set" in text
+        assert "Removing or emptying only `publish` changes nothing" in text

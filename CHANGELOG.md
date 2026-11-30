@@ -433,6 +433,12 @@
   `update_pipeline`, and unchanged connections keep their saved edge text. An
   update refuses a saved key that cannot be reused, with a message that says to
   use a new label. Needs `viafoundry_sdk` 1.5.0.
+- `update_pipeline` now gives labelled nodes new numbers on every update,
+  where it used to number them from g-1 each time. This includes resending the
+  labels used to create the pipeline. Saved options of existing runs may no
+  longer apply, so use the keys from `get_pipeline` for saved nodes. Removing
+  or emptying only `publish` on an output from `get_pipeline` no longer clears
+  the report type. To clear it, also remove `pubWeb` and still send `settings`.
 - Per process form defaults now match the Run page: a field's `defVal` wins
   over `defaultVal`, and when a form lists a field twice the first one wins.
   `create_run`'s default process forms, `diff_run_defaults` and `plan_run`'s
