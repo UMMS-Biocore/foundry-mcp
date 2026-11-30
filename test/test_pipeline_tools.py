@@ -432,10 +432,16 @@ class TestGetSettings:
         }
 
     def test_null_settings_leave_no_settings_key(self):
-        nodes = {"g-5": [10, 10, "inPro", "label", None], "g-2": [20, 20, "3017", "check", None],
-                 "g-7": [30, 30, "p1777", "Inner module", None], "g-9": [40, 40, "outPro", "report", None]}
+        def node(x, param, name):
+            return {"xCoordinate": x, "yCoordinate": x, "param": param, "nodeName": name, "nodeSettings": None}
+
+        nodes = {"g-5": node(10, "inPro", "label"), "g-2": node(20, "3017", "check"),
+                 "g-7": node(30, "p1777", "Inner module"), "g-9": node(40, "outPro", "report")}
         client = _settings_client(details=_stored(nodes=nodes))
-        graph = _run(server.get_pipeline, client, pipeline_id=1900)["graph"]
+        out = _run(server.get_pipeline, client, pipeline_id=1900)
+        assert sorted(out["nodes"]) == ["g-2", "g-5", "g-7", "g-9"]
+        assert all(saved["nodeSettings"] is None for saved in out["nodes"].values())
+        graph = out["graph"]
         entries = graph["inputs"] + graph["processes"] + graph["modules"] + graph["outputs"]
         assert len(entries) == 4
         assert all("settings" not in entry for entry in entries)
