@@ -9840,36 +9840,79 @@ def _input_end(edge):
     return next((half for half in edge.split("_") if half.split("-")[1] == INPUT_NODE), None)
 
 
+def _input_connection(edge):
+    """What an edge from a pipeline input connects, whatever its parameter ids: the input
+    node, the target node, the kind of target end, its slot and, on a process end, the
+    process id. None for any other edge, including one with an input node at both ends."""
+    from viafoundry.pipelines import INPUT_NODE, parse_edge
+
+    source, target = parse_edge(edge)
+    if source["param"] != INPUT_NODE or target["param"] == INPUT_NODE:
+        return None
+    process = target["param"] if target["side"] == "i" else None
+    return source["node"], target["node"], target["side"], target["slot"], process
+
+
 def _reuse_stored_edges(nodes, edges, stored_nodes, stored_edges):
     """The edges to save: each rebuilt edge that is an unchanged stored one is replaced by
     its stored text. An edge is unchanged when it connects the same ends and every node on
-    it is still the same kind (same key and param) as the saved node."""
+    it is still the same kind (same key and param) as the saved node.
+
+    Server code numbers a module's input ports by the distinct text of the pipeline input
+    ends, so a rebuilt edge from a pipeline input only changes that half of its text:
+
+    - A rebuilt connection's own saved edge is the first stored edge from the same input
+      node to the same target node, on the same kind of end and slot (and, on a process
+      end, the same process id), with both nodes still the same kind. Parameter ids may
+      differ. Anything else makes the connection new.
+    - An input's saved ends are the input ends of its reused edges and of the own saved
+      edges of its rebuilt ones, in the order of the connections.
+    - With two or more different saved ends, a rebuilt edge takes the input end of its own
+      saved edge. A new connection takes the input's first reused end, or its first saved
+      end when no edge was reused.
+    - Otherwise a rebuilt edge takes the input's first reused end, or keeps its own text.
+    """
     from viafoundry.pipelines import parse_edge
 
     def same_kind(key):
         return key in stored_nodes and str(stored_nodes[key].get("param")) == nodes[key]["param"]
 
-    saved = {}
+    saved, own = {}, {}
     for edge in stored_edges:
         try:
-            saved.setdefault(_edge_identity(edge), edge)
+            identity, connection = _edge_identity(edge), _input_connection(edge)
         except (ValueError, AttributeError, IndexError):   # a stored edge that cannot be parsed is never reused
             continue
-    result, input_ends = [], {}
+        saved.setdefault(identity, edge)
+        if connection is not None:
+            own.setdefault(connection, edge)
+    matched, saved_ends, reused_ends = [], {}, {}
     for edge in edges:
-        stored = saved.get(_edge_identity(edge))
-        if stored is not None and all(same_kind(end["node"]) for end in parse_edge(edge)):
-            result.append((stored, True))
-            if _input_end(stored):
-                input_ends.setdefault(parse_edge(stored)[0]["node"], _input_end(stored))
-        else:
-            result.append((edge, False))
-    # A rebuilt edge takes its input's first reused end, so it does not add a module port.
-    return [
-        edge if kept or not _input_end(edge) else edge.replace(
-            _input_end(edge), input_ends.get(parse_edge(edge)[0]["node"], _input_end(edge)), 1)
-        for edge, kept in result
-    ]
+        reused = previous = None
+        if all(same_kind(end["node"]) for end in parse_edge(edge)):
+            reused = saved.get(_edge_identity(edge))
+            connection = _input_connection(edge)
+            previous = reused or (own.get(connection) if connection is not None else None)
+        own_end = _input_end(previous) if previous else None
+        if own_end:
+            source = parse_edge(edge)[0]["node"]
+            saved_ends.setdefault(source, []).append(own_end)
+            if reused:
+                reused_ends.setdefault(source, own_end)
+        matched.append((edge, reused, own_end))
+    result = []
+    for edge, reused, own_end in matched:
+        built_end = _input_end(edge)
+        if reused or not built_end:
+            result.append(reused or edge)
+            continue
+        source = parse_edge(edge)[0]["node"]
+        ends = saved_ends.get(source, [])
+        end = reused_ends.get(source, built_end)
+        if len(set(ends)) > 1:   # each saved end is a module port, so each connection keeps its own
+            end = own_end or reused_ends.get(source, ends[0])
+        result.append(edge.replace(built_end, end, 1))
+    return result
 
 
 def _build_pipeline(via_client, processes, connections, inputs, outputs, modules=None,

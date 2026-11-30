@@ -930,6 +930,33 @@ def _input_ports(edges):
     return server._builder(client).module_ports(1545)["inputs"]
 
 
+def _save_1545(edges, edit=None):
+    """Save pipeline 1545 stored with `edges`, after an optional edit of its graph."""
+    client = _client(details=_details_1545(edges), created={"id": 1545})
+    return _roundtrip(edit, client=client, pipeline_id=1545)
+
+
+def _with_second_process(first):
+    """An edit that adds a second 2356 process fed by g-9 on input slot 1, listed first or last."""
+    def edit(graph):
+        graph["processes"].append({"key": "second", "process_id": 2356})
+        new = {"from": "g-9", "to": "second", "input": 1}
+        graph["connections"] = [new] + graph["connections"] if first else graph["connections"] + [new]
+    return edit
+
+
+def _edge_nodes():
+    """Node kinds for calling _reuse_stored_edges directly: two inputs, three processes, one module."""
+    return {"g-8": {"param": "inPro"}, "g-9": {"param": "inPro"}, "g-0": {"param": "2356"},
+            "g-1": {"param": "2356"}, "g-2": {"param": "2356"}, "g-3": {"param": "p1545"}}
+
+
+# Two connections from g-9 that can be reused, and a third that is rebuilt (target g-2, slot 1).
+_REBUILT_A, _REBUILT_B = "o-inPro-1-547-9_i-2356-1-547-0", "o-inPro-1-547-9_i-2356-1-547-1"
+_REBUILT_X = "o-inPro-1-547-9_i-2356-1-547-2"
+_STORED_A, _STORED_B = "o-inPro-1-111-9_i-2356-1-547-0", "o-inPro-1-222-9_i-2356-1-547-1"
+
+
 class TestUpdateSettings:
     # ----- round trip and kept settings -----
 
@@ -1455,6 +1482,131 @@ class TestUpdateSettings:
         _, sent = _roundtrip(edit, client=client, pipeline_id=1545)
         assert sent["edges"][:-1] == edges
         assert sent["edges"][-1].startswith("o-inPro-1-111-9_i-")
+
+    def test_a_rebuilt_connection_keeps_its_own_saved_input_end(self):
+        edges = list(EDGES_1545)
+        edges[3] = "o-inPro-1-777-9_i-2356-2-999-0"
+        _, sent = _save_1545(edges)
+        assert sent["edges"] == edges[:3] + ["o-inPro-1-777-9_i-2356-2-638-0"] + edges[4:]
+        assert len(_input_ports(edges)) == 3
+        assert len(_input_ports(sent["edges"])) == 3
+
+    @pytest.mark.parametrize("new_first", [True, False])
+    def test_a_new_connection_takes_the_first_reused_end_and_the_own_end_stays(self, new_first):
+        edges = list(EDGES_1545)
+        edges[3] = "o-inPro-1-777-9_i-2356-2-999-0"
+        _, sent = _save_1545(edges, _with_second_process(new_first))
+        added = "o-inPro-1-638-9_i-2356-1-547-10"
+        kept = edges[:3] + ["o-inPro-1-777-9_i-2356-2-638-0"] + edges[4:]
+        assert sent["edges"] == ([added] + kept if new_first else kept + [added])
+        assert len(_input_ports(sent["edges"])) == 3
+
+    def test_a_new_connection_takes_a_reused_end_even_when_an_own_end_comes_first(self):
+        nodes = _edge_nodes()
+        stored = ["o-inPro-1-777-9_i-2356-1-999-0", _STORED_B]
+        rebuilt = ["o-inPro-1-547-9_i-2356-1-547-0", _REBUILT_B, _REBUILT_X]
+        assert server._reuse_stored_edges(nodes, rebuilt, nodes, stored) == [
+            "o-inPro-1-777-9_i-2356-1-547-0", _STORED_B, "o-inPro-1-222-9_i-2356-1-547-2"]
+
+    @pytest.mark.parametrize("new_first", [True, False])
+    def test_with_no_reused_edge_both_saved_ends_stay_and_a_new_connection_takes_the_first(self, new_first):
+        edges = list(EDGES_1545)
+        edges[2] = "o-inPro-1-111-9_i-2356-1-998-0"
+        edges[3] = "o-inPro-1-222-9_i-2356-2-999-0"
+        _, sent = _save_1545(edges)
+        kept = edges[:2] + ["o-inPro-1-111-9_i-2356-1-547-0", "o-inPro-1-222-9_i-2356-2-638-0"] + edges[4:]
+        assert sent["edges"] == kept
+        assert len(_input_ports(edges)) == 3
+        assert len(_input_ports(sent["edges"])) == 3
+        _, sent = _save_1545(edges, _with_second_process(new_first))
+        added = "o-inPro-1-111-9_i-2356-1-547-10"
+        assert sent["edges"] == ([added] + kept if new_first else kept + [added])
+        assert len(_input_ports(sent["edges"])) == 3
+
+    def test_one_saved_end_leaves_the_rebuilt_text_alone(self):
+        nodes = _edge_nodes()
+        shared = ["o-inPro-1-777-9_i-2356-1-998-0", "o-inPro-1-777-9_i-2356-2-999-0"]
+        rebuilt = ["o-inPro-1-547-9_i-2356-1-547-0", "o-inPro-1-547-9_i-2356-2-638-0"]
+        assert server._reuse_stored_edges(nodes, rebuilt, nodes, shared) == rebuilt
+
+    def test_a_connection_that_is_gone_does_not_count_for_its_inputs_saved_ends(self):
+        nodes = _edge_nodes()
+        stored = ["o-inPro-1-111-9_i-2356-1-998-0", "o-inPro-1-222-9_i-2356-2-638-0"]
+        rebuilt = ["o-inPro-1-547-9_i-2356-1-547-0"]
+        assert server._reuse_stored_edges(nodes, rebuilt, nodes, stored) == rebuilt
+
+    def test_a_swapped_stored_edge_with_an_old_parameter_id_keeps_its_own_end_in_the_rebuilt_order(self):
+        edges = list(EDGES_1545)
+        edges[2] = "o-inPro-1-111-9_i-2356-1-547-0"
+        edges[3] = _swap("o-inPro-1-777-9_i-2356-2-999-0")
+        _, sent = _save_1545(edges)
+        assert sent["edges"] == edges[:3] + ["o-inPro-1-777-9_i-2356-2-638-0"] + edges[4:]
+        assert len(_input_ports(sent["edges"])) == 3
+
+    def test_a_module_end_keeps_its_own_saved_end_when_only_the_inner_process_changed(self):
+        stored_nodes = {"g-1": {"param": "inPro"}, "g-2": {"param": "p1545"}}
+        rebuilt = ["o-inPro-1-639-1_pi-2357-0-639-2", "o-inPro-1-639-1_pi-2356-1-638-2"]
+        stored = ["o-inPro-1-111-1_pi-2999-0-998-2", "o-inPro-1-222-1_pi-2356-1-638-2"]
+        assert server._reuse_stored_edges(stored_nodes, rebuilt, stored_nodes, stored) == [
+            "o-inPro-1-111-1_pi-2357-0-639-2", stored[1]]
+        # Another pipeline in the module node makes both connections new.
+        changed = {"g-1": {"param": "inPro"}, "g-2": {"param": "p1546"}}
+        assert server._reuse_stored_edges(changed, rebuilt, stored_nodes, stored) == rebuilt
+
+    @pytest.mark.parametrize("candidate,saved_param", [
+        ("o-inPro-1-333-9_i-2356-2-547-2", None),     # another slot, same parameter id
+        ("o-inPro-1-333-8_i-2356-1-547-2", None),     # the same target and slot, from another input
+        ("o-inPro-1-333-9_i-2356-1-999-2", "2358"),   # the target node was saved as another kind
+        ("o-inPro-1-333-9_i-2357-1-999-2", None),     # a process end that names another process
+        ("o-inPro-1-333-9_pi-2356-1-999-2", None),    # a module end where the node is a process
+    ])
+    def test_a_stored_edge_that_is_not_its_own_never_gives_its_end(self, candidate, saved_param):
+        nodes, stored_nodes = _edge_nodes(), _edge_nodes()
+        if saved_param:
+            stored_nodes["g-2"]["param"] = saved_param
+        stored = [_STORED_A, _STORED_B, candidate]
+        assert server._reuse_stored_edges(nodes, [_REBUILT_A, _REBUILT_B, _REBUILT_X], stored_nodes, stored) == [
+            _STORED_A, _STORED_B, "o-inPro-1-111-9_i-2356-1-547-2"]
+
+    @pytest.mark.parametrize("candidate", [
+        "o-inPro-1-333-9_po-2356-1-999-3",   # an output end where the node is a module
+        "o-inPro-1-333-9_i-2356-1-999-3",    # a process end where the node is a module
+    ])
+    def test_a_stored_end_of_another_kind_on_a_module_never_gives_its_end(self, candidate):
+        nodes = _edge_nodes()
+        stored = [_STORED_A, _STORED_B, candidate]
+        rebuilt = [_REBUILT_A, _REBUILT_B, "o-inPro-1-547-9_pi-2356-1-638-3"]
+        assert server._reuse_stored_edges(nodes, rebuilt, nodes, stored) == [
+            _STORED_A, _STORED_B, "o-inPro-1-111-9_pi-2356-1-638-3"]
+
+    def test_an_input_saved_as_another_kind_reuses_nothing_and_keeps_the_rebuilt_text(self):
+        nodes, stored_nodes = _edge_nodes(), _edge_nodes()
+        stored_nodes["g-9"]["param"] = "2356"
+        stored = [_STORED_A, _STORED_B, "o-inPro-1-333-9_i-2356-1-999-2"]
+        rebuilt = [_REBUILT_A, _REBUILT_B, _REBUILT_X]
+        assert server._reuse_stored_edges(nodes, rebuilt, stored_nodes, stored) == rebuilt
+
+    def test_unparseable_stored_edges_and_an_edge_with_an_input_at_both_ends_do_not_give_an_end(self):
+        nodes = _edge_nodes()
+        rebuilt_module = "o-inPro-1-547-9_pi-2356-1-638-3"
+        stored = ["bad", "x_y", 5, None, "a_b_c", "o-inPro-1-777-9_pi-inPro-1-1-3",
+                  _STORED_A, _STORED_B]
+        assert server._reuse_stored_edges(nodes, [_REBUILT_A, _REBUILT_B, rebuilt_module], nodes, stored) == [
+            _STORED_A, _STORED_B, "o-inPro-1-111-9_pi-2356-1-638-3"]
+
+    def test_with_two_matching_stored_edges_the_first_gives_the_end(self):
+        nodes = _edge_nodes()
+        stored = ["o-inPro-1-111-9_i-2356-1-998-0", "o-inPro-1-222-9_i-2356-1-997-0",
+                  "o-inPro-1-333-9_i-2356-1-996-1"]
+        assert server._reuse_stored_edges(nodes, [_REBUILT_A, _REBUILT_B], nodes, stored) == [
+            "o-inPro-1-111-9_i-2356-1-547-0", "o-inPro-1-333-9_i-2356-1-547-1"]
+
+    def test_a_later_stored_edge_that_can_be_reused_wins_over_an_earlier_own_match(self):
+        nodes = _edge_nodes()
+        stored = ["o-inPro-1-111-9_i-2356-1-998-0", _STORED_A.replace("111", "222"),
+                  "o-inPro-1-333-9_i-2356-1-996-1"]
+        assert server._reuse_stored_edges(nodes, [_REBUILT_A, _REBUILT_B], nodes, stored) == [
+            "o-inPro-1-222-9_i-2356-1-547-0", "o-inPro-1-333-9_i-2356-1-547-1"]
 
     def test_a_process_saved_with_a_numeric_param_keeps_the_text_of_a_swapped_edge(self):
         raw = {key: {"nodeName": node[3], "xCoordinate": node[0], "yCoordinate": node[1], "param": node[2],
