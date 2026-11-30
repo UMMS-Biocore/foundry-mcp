@@ -16,6 +16,7 @@ Credentials are configured in mcp.json via headers:
 Run with: python -m foundry_mcp.server --port 8705
 """
 
+import inspect
 import json
 import logging
 import math
@@ -9595,6 +9596,34 @@ def _pipelines(via_client):
     return pipelines
 
 
+def _require_settings_sdk():
+    """Refuse an SDK that would drop node settings (or keys) when a pipeline is saved.
+
+    Checked by shape, not by version string: the pipelines module must expose
+    NODE_KEY, validate_node_settings and a callable PipelineBuilder.reserve_keys,
+    and every add method must accept `key` and `settings`.
+    """
+    refusal = ToolError(json.dumps({
+        "error": "This Foundry MCP server is running an SDK that would drop node settings on a save.",
+        "hint": "Upgrade viafoundry_sdk to 1.5.0 or later.",
+    }))
+    try:
+        import viafoundry.pipelines as sdk
+    except ImportError:
+        raise refusal from None
+    builder = getattr(sdk, "PipelineBuilder", None)
+    if not (hasattr(sdk, "NODE_KEY") and hasattr(sdk, "validate_node_settings")
+            and builder is not None and callable(getattr(builder, "reserve_keys", None))):
+        raise refusal
+    for method in ("add_process", "add_module", "add_input", "add_output"):
+        try:
+            parameters = inspect.signature(getattr(builder, method)).parameters
+        except (AttributeError, TypeError, ValueError):
+            raise refusal from None
+        if "key" not in parameters or "settings" not in parameters:
+            raise refusal
+
+
 def _process_reader(via_client):
     """get_process for PipelineBuilder: GET /api/v1/process/{id}, refusing a non-process."""
     def get_process(process_id):
@@ -9951,6 +9980,7 @@ def create_pipeline_config(
     description: str = "",
     modules: list = None,
 ) -> str:
+    _require_settings_sdk()
     builder, labels = _build_pipeline(get_client(), processes, connections, inputs, outputs, modules)
     described, unconnected = _describe_connections(builder, labels)
     return json.dumps({
@@ -10002,6 +10032,7 @@ def create_pipeline(
     modules: list = None,
     script_pipe_header: str = None,
 ) -> str:
+    _require_settings_sdk()
     if confirm_create is not True:
         raise ToolError(json.dumps({
             "error": "confirm_create must be true. Show the user the create_pipeline_config "
@@ -10149,6 +10180,7 @@ def update_pipeline(
     modules: list = None,
     script_pipe_header: str = None,
 ) -> str:
+    _require_settings_sdk()
     if confirm_update is not True:
         raise ToolError(json.dumps({
             "error": "confirm_update must be true. Show the user the current and new "

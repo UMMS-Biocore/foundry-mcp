@@ -13,6 +13,7 @@ past it, instead of the break surfacing as a crash-looping container.
 """
 
 import importlib.metadata
+import re
 from pathlib import Path
 
 import pytest
@@ -78,3 +79,20 @@ class TestServerImportSurface:
     def test_transport_security_import_path_resolves(self):
         """server.py line 31; present in both 1.x and 2.x, asserted for completeness."""
         from mcp.server.transport_security import TransportSecuritySettings  # noqa: F401
+
+
+class TestSdkPin:
+    """The SDK must be one that keeps node keys and settings on a save."""
+
+    @pytest.mark.skipif(
+        tomllib is None, reason="needs Python 3.11+ or tomli to parse pyproject.toml"
+    )
+    def test_pyproject_requires_an_sdk_with_node_settings(self):
+        sdk = [d for d in _declared_dependencies() if d.startswith("viafoundry_sdk")]
+        assert sdk == ["viafoundry_sdk>=1.5.0"]
+
+    def test_dockerfile_pins_a_full_commit(self):
+        dockerfile = (PYPROJECT.parent / "Dockerfile").read_text()
+        match = re.search(r"^ARG SDK_GIT_REF=([0-9a-f]{40})$", dockerfile, re.M)
+        assert match, "Dockerfile must pin viafoundry_sdk to a full commit sha"
+        assert match.group(1) != "16980197ddab5ce66567f27204ce6e1fd2731b65"

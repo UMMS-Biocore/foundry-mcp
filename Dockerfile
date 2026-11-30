@@ -36,8 +36,9 @@ RUN python -m build --wheel
 # token or auth is required. Pinned for reproducibility.
 # update_process needs viafoundry_sdk 1.1.0 or later, which sends port ids;
 # the pipeline building tools need 1.3.0 (client.pipelines), modules 1.4.0, and
-# 1.4.1 keeps the server's message on a 404.
-ARG SDK_GIT_REF=16980197ddab5ce66567f27204ce6e1fd2731b65
+# 1.4.1 keeps the server's message on a 404, and 1.5.0 builds nodes with their
+# own keys and settings.
+ARG SDK_GIT_REF=08f27f32a4cbe624e70a308213f5242db275c955
 RUN pip wheel --no-deps --wheel-dir /build/dist \
          "git+https://github.com/UMMS-Biocore/foundry-sdk.git@${SDK_GIT_REF}"
 

@@ -8,11 +8,12 @@ on 2026-10-19.
 """
 import asyncio
 import json
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
-from viafoundry.pipelines import DEFAULT_PIPE_CONFIG, Pipelines, parse_edge
+from viafoundry.pipelines import DEFAULT_PIPE_CONFIG, PipelineBuilder, Pipelines, parse_edge
 
 from src.foundry_mcp import server
 
@@ -624,3 +625,80 @@ class TestUpdate:
         with pytest.raises(ToolError, match="refused"):
             _run(server.update_pipeline, client, pipeline_id=1777, confirm_update=True, **graph)
         assert _posts(client) == []
+
+
+class OldBuilder(PipelineBuilder):
+    """1.4.1 signatures, as a subclass so get_pipeline can still build one."""
+    reserve_keys = None
+
+    def add_process(self, process_id, x=None, y=None, name=None): ...
+    def add_module(self, pipeline_id, x=None, y=None, name=None): ...
+    def add_input(self, name, x=None, y=None): ...
+    def add_output(self, name, publish=None, x=None, y=None): ...
+
+
+_WRITE_TOOLS = [
+    (server.create_pipeline_config, dict(name="n", pipeline_group_id=1)),
+    (server.create_pipeline, dict(name="n", pipeline_group_id=1, confirm_create=True)),
+    (server.update_pipeline, dict(pipeline_id=1777, confirm_update=True)),
+]
+
+
+@pytest.mark.parametrize("tool,extra", _WRITE_TOOLS)
+def test_an_sdk_without_node_settings_is_refused_before_any_request(monkeypatch, tool, extra):
+    import viafoundry.pipelines as sdk
+    monkeypatch.setattr(sdk, "PipelineBuilder", OldBuilder)
+    client = _client(details=DETAILS_1777, created={"id": 1})
+    with pytest.raises(ToolError) as refused:
+        _run(tool, client, **extra, **GRAPH_1777)
+    assert "would drop node settings" in str(refused.value) and "1.5.0" in str(refused.value)
+    client.call.assert_not_called()
+
+
+class NoReserve(PipelineBuilder):
+    reserve_keys = None
+
+
+class OneOldMethod(PipelineBuilder):
+    """key and settings on three of the four add methods."""
+    def add_output(self, name, publish=None, x=None, y=None): ...
+
+
+@pytest.mark.parametrize("builder", [NoReserve, OneOldMethod])
+def test_an_sdk_missing_reserve_keys_or_only_one_parameter_is_refused(monkeypatch, builder):
+    import viafoundry.pipelines as sdk
+    monkeypatch.setattr(sdk, "PipelineBuilder", builder)
+    with pytest.raises(ToolError, match="would drop node settings"):
+        server._require_settings_sdk()
+
+
+def test_an_sdk_without_a_reserve_keys_attribute_is_refused(monkeypatch):
+    import viafoundry.pipelines as sdk
+
+    class Bare:
+        def add_process(self, process_id, key=None, settings=None): ...
+        add_module = add_input = add_output = add_process
+
+    monkeypatch.setattr(sdk, "PipelineBuilder", Bare)
+    with pytest.raises(ToolError, match="would drop node settings"):
+        server._require_settings_sdk()
+
+
+@pytest.mark.parametrize("tool,extra", _WRITE_TOOLS)
+def test_an_sdk_whose_pipelines_module_cannot_be_imported_is_refused(monkeypatch, tool, extra):
+    client = _client(details=DETAILS_1777)
+    monkeypatch.setitem(sys.modules, "viafoundry.pipelines", None)   # makes the import raise ImportError
+    with pytest.raises(ToolError) as refused:
+        _run(tool, client, **extra, **GRAPH_1777)
+    assert "would drop node settings" in str(refused.value) and "1.5.0" in str(refused.value)
+    client.call.assert_not_called()
+
+
+def test_the_installed_sdk_passes_the_check_and_get_pipeline_still_reads_on_an_old_one(monkeypatch):
+    server._require_settings_sdk()                   # no exception with the pinned SDK
+    import viafoundry.pipelines as sdk
+    monkeypatch.setattr(sdk, "PipelineBuilder", OldBuilder)
+    out = _run(server.get_pipeline, _client(details=DETAILS_1777), pipeline_id=1777)
+    assert out["name"] == "GPU smoke check (bootcamp)"
+    assert out["edges"] == ["o-inPro-1-252-2_i-3017-0-252-1", "i-outPro-1-201-3_o-3017-0-201-1"]
+    assert [c["from"] for c in out["connections"]] == ["g-2 inputParam", "g-1 gpu_smoke_check"]
