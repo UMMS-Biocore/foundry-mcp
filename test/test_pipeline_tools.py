@@ -7,13 +7,14 @@ and pipeline fixtures are pipelines 1777 and 1545 as the server returned them
 on 2026-10-19.
 """
 import asyncio
+import copy
 import json
 import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
-from viafoundry.pipelines import DEFAULT_PIPE_CONFIG, PipelineBuilder, Pipelines, parse_edge, parse_nodes
+from viafoundry.pipelines import DEFAULT_PIPE_CONFIG, NODE_KEY, PipelineBuilder, Pipelines, parse_edge, parse_nodes
 
 from src.foundry_mcp import server
 
@@ -787,3 +788,654 @@ def test_the_installed_sdk_passes_the_check_and_get_pipeline_still_reads_on_an_o
     assert out["name"] == "GPU smoke check (bootcamp)"
     assert out["edges"] == ["o-inPro-1-252-2_i-3017-0-252-1", "i-outPro-1-201-3_o-3017-0-201-1"]
     assert [c["from"] for c in out["connections"]] == ["g-2 inputParam", "g-1 gpu_smoke_check"]
+
+
+# ---------------------------------------------------------------------------
+# update_pipeline keeps node settings, node keys and edge text (Task 6)
+# ---------------------------------------------------------------------------
+
+STORED_NODES = parse_nodes(json.dumps(STORED_NODES_RAW))
+_KINDS = ("processes", "modules", "inputs", "outputs")
+_MISSING = object()
+
+
+def _calls(client):
+    """(method, endpoint) of every request the client has seen since its last reset."""
+    return [(c.kwargs.get("method", c.args[0] if c.args else None),
+             c.kwargs.get("endpoint", c.args[1] if len(c.args) > 1 else None)) for c in client.call.call_args_list]
+
+
+def _foreign_reads(client, own=1900):
+    """Reads a write tool must not make before a refusal: any process, or another pipeline's details."""
+    return [(m, e) for m, e in _calls(client) if m == "GET" and (
+        e.startswith("/api/v1/process/") or (e.endswith("/details") and e.split("/")[-2] != str(own)))]
+
+
+def _new_graph(client=None, pipeline_id=1900):
+    """(client, the graph get_pipeline returns), with the client's calls cleared afterwards."""
+    client = client or _settings_client()
+    graph = _run(server.get_pipeline, client, pipeline_id=pipeline_id)["graph"]
+    client.call.reset_mock()
+    return client, graph
+
+
+def _save(client, graph, pipeline_id=1900):
+    return _run(server.update_pipeline, client, pipeline_id=pipeline_id, confirm_update=True, **graph)
+
+
+def _edited(graph, edit):
+    """The graph after `edit`, which changes it in place or returns a replacement dict."""
+    replacement = edit(graph)
+    return replacement if isinstance(replacement, dict) else graph
+
+
+def _roundtrip(edit=None, client=None, pipeline_id=1900):
+    """get_pipeline, an optional edit of its graph (in place or returning a new one), update_pipeline.
+
+    Returns (the graph that was sent, the body that was posted).
+    """
+    client, graph = _new_graph(client, pipeline_id)
+    if edit is not None:
+        graph = _edited(graph, edit)
+    _save(client, graph, pipeline_id)
+    (post,) = _posts(client)
+    return graph, post.kwargs["data"]
+
+
+def _refused(edit, client=None, pipeline_id=1900):
+    """Run an edited graph through update_pipeline, expect a refusal that read no process or
+    module and wrote nothing, and return its detail."""
+    client, graph = _new_graph(client, pipeline_id)
+    graph = _edited(graph, edit)
+    with pytest.raises(ToolError) as refused:
+        _save(client, graph, pipeline_id)
+    assert _posts(client) == []
+    assert _foreign_reads(client, pipeline_id) == []
+    return json.loads(str(refused.value))["detail"]
+
+
+def _drop_settings(graph):
+    for kind in _KINDS:
+        for entry in graph[kind]:
+            entry.pop("settings", None)
+
+
+def _entry(graph, kind, key):
+    return next(e for e in graph[kind] if e["key"] == key)
+
+
+def _relabel(graph, old, new):
+    for kind in _KINDS:
+        for entry in graph[kind]:
+            if entry["key"] == old:
+                entry["key"] = new
+    for connection in graph["connections"]:
+        for side in ("from", "to"):
+            if connection[side] == old:
+                connection[side] = new
+
+
+def _remove(graph, kind, key):
+    graph[kind] = [e for e in graph[kind] if e["key"] != key]
+    graph["connections"] = [c for c in graph["connections"] if key not in (c["from"], c["to"])]
+
+
+def _key_of(nodes, name):
+    return next(k for k, n in nodes.items() if n["nodeName"] == name)
+
+
+def _swap(edge):
+    return "_".join(reversed(edge.split("_")))
+
+
+def _details_1545(edges=EDGES_1545, raw=None):
+    raw = raw or {n: [0, 0, PARAMS_1545[n], name, {}] for n, name in NAMES_1545.items()}
+    return _pipeline_details(1545, "Xenium", raw, edges)
+
+
+# Pipeline 1545 with a different setting on every node and a position that is different for each.
+SETTINGS_1545 = {
+    "g-0": {"pubWebApp": {"app": ["1"]}}, "g-5": {"pubWebApp": {"app": ["2"]}},
+    "g-7": {"defVal": "a"}, "g-9": {"defVal": "b"},
+    "g-3": {"pubWeb": "rdata", "pubDmeta": {"n": "1"}}, "g-4": {"pubWeb": "html", "pubDmeta": {"n": "2"}},
+}
+RAW_1545 = {n: [i * 10, i * 10 + 1, PARAMS_1545[n], name, SETTINGS_1545[n]]
+            for i, (n, name) in enumerate(NAMES_1545.items())}
+RAW_TWO_MODULES = {"g-3": [10, 11, "p1777", "first", {"pubWebApp": {"app": ["1"]}}],
+                   "g-4": [20, 21, "p1777", "second", {"pubWebApp": {"app": ["2"]}}]}
+
+
+def _input_ports(edges):
+    """The input ports of pipeline 1545 as a module when it is saved with these edges."""
+    client = _client(details=_details_1545(edges))
+    return server._builder(client).module_ports(1545)["inputs"]
+
+
+class TestUpdateSettings:
+    # ----- round trip and kept settings -----
+
+    def test_unchanged_round_trip_keeps_every_setting_and_key(self):
+        graph, sent = _roundtrip()
+        assert sent["nodes"] == STORED_NODES
+        assert sent["edges"] == STORED_EDGES
+        assert sent["nodes"]["g-5"]["nodeSettings"] == INPUT_SETTINGS
+        assert sent["nodes"]["g-2"]["nodeSettings"] == PROBE
+        assert sent["nodes"]["g-7"]["nodeSettings"] == PROBE
+        assert sent["nodes"]["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
+
+    def test_the_graph_without_settings_keeps_stored_settings_when_key_and_kind_match(self):
+        _, sent = _roundtrip(_drop_settings)
+        assert {k: n["nodeSettings"] for k, n in sent["nodes"].items()} == {
+            "g-5": INPUT_SETTINGS, "g-2": PROBE, "g-7": PROBE, "g-9": OUTPUT_SETTINGS}
+        # The same with the process stored as an object whose param is a number.
+        raw = {**STORED_NODES_RAW, "g-2": {"nodeName": "check", "xCoordinate": 20, "yCoordinate": 20,
+                                           "param": 3017, "nodeSettings": PROBE}}
+        assert STORED_NODES_RAW["g-2"][2] == "3017"
+        _, sent = _roundtrip(_drop_settings, client=_settings_client(details=_stored(nodes=raw)))
+        assert sent["nodes"]["g-2"]["nodeSettings"] == PROBE
+        assert sent["nodes"]["g-5"]["nodeSettings"] == INPUT_SETTINGS
+
+    def test_no_match_different_kind_and_free_label_start_empty(self):
+        # (a) an input key that is not stored
+        def new_key(graph):
+            _drop_settings(graph)
+            _relabel(graph, "g-5", "g-6")
+        _, sent = _roundtrip(new_key)
+        assert sent["nodes"]["g-6"]["nodeSettings"] == {} and "g-5" not in sent["nodes"]
+
+        # (b) a stored input's key used for a process, without the connection it can no longer make
+        def other_kind(graph):
+            _drop_settings(graph)
+            _remove(graph, "inputs", "g-5")
+            graph["processes"].append({"key": "g-5", "process_id": 3017})
+        _, sent = _roundtrip(other_kind)
+        assert sent["nodes"]["g-5"]["param"] == "3017" and sent["nodes"]["g-5"]["nodeSettings"] == {}
+
+        # (c) a free label
+        def label(graph):
+            _drop_settings(graph)
+            _relabel(graph, "g-5", "fresh")
+        _, sent = _roundtrip(label)
+        assert "g-5" not in sent["nodes"]
+        assert sent["nodes"][_key_of(sent["nodes"], "label")]["nodeSettings"] == {}
+
+        # (d) the same key, another process
+        def other_process(graph):
+            _drop_settings(graph)
+            _entry(graph, "processes", "g-2")["process_id"] = 2357
+        _, sent = _roundtrip(other_process)
+        assert sent["nodes"]["g-2"]["param"] == "2357" and sent["nodes"]["g-2"]["nodeSettings"] == {}
+        assert sent["nodes"]["g-5"]["nodeSettings"] == INPUT_SETTINGS   # the unchanged input still keeps its own
+
+    @pytest.mark.parametrize("value,expected", [
+        ({}, {}),
+        (None, {}),
+        ({k: v for k, v in INPUT_SETTINGS.items() if k != "defVal"}, {k: v for k, v in INPUT_SETTINGS.items() if k != "defVal"}),
+        ({**INPUT_SETTINGS, "defVal": "new"}, {**INPUT_SETTINGS, "defVal": "new"}),
+        ({"showSett": ""}, {"showSett": ""}),
+    ])
+    def test_explicit_settings_replace_the_whole_object(self, value, expected):
+        _, sent = _roundtrip(lambda g: _entry(g, "inputs", "g-5").update(settings=value))
+        assert sent["nodes"]["g-5"]["nodeSettings"] == expected
+
+    def test_renaming_removing_reordering_and_adding(self):
+        _, sent = _roundtrip(lambda g: _entry(g, "inputs", "g-5").update(name="renamed"))
+        assert sent["nodes"]["g-5"]["nodeName"] == "renamed" and sent["nodes"]["g-5"]["nodeSettings"] == INPUT_SETTINGS
+
+        _, sent = _roundtrip(lambda g: _remove(g, "inputs", "g-5"))
+        assert "g-5" not in sent["nodes"] and sent["edges"] == STORED_EDGES[1:]
+
+        def reverse_nodes(graph):
+            for kind in _KINDS:
+                graph[kind].reverse()
+        _, sent = _roundtrip(reverse_nodes)
+        assert sent["nodes"] == STORED_NODES and sent["edges"] == STORED_EDGES
+
+        _, sent = _roundtrip(lambda g: g["connections"].reverse())
+        assert sent["nodes"] == STORED_NODES and sent["edges"] == STORED_EDGES[::-1]
+
+        _, sent = _roundtrip(lambda g: g["inputs"].append({"key": "added"}))
+        assert sent["nodes"]["g-10"]["nodeName"] == "added" and sent["nodes"]["g-10"]["nodeSettings"] == {}
+
+    @pytest.mark.parametrize("kinds", [("processes",), ("inputs",), ("outputs",), _KINDS])
+    def test_lists_with_two_nodes_each_can_be_reversed(self, kinds):
+        details = _details_1545(raw=RAW_1545)
+        stored = parse_nodes(json.dumps(RAW_1545))
+
+        def reverse(graph):
+            for kind in kinds:
+                assert len(graph[kind]) == 2 or kind == "modules"
+                graph[kind].reverse()
+        _, sent = _roundtrip(reverse, client=_client(details=details, created={"id": 1545}), pipeline_id=1545)
+        assert sent["nodes"] == stored
+        assert sent["edges"] == EDGES_1545
+
+    def test_a_list_of_two_modules_can_be_reversed(self):
+        client = _settings_client(details=_stored(nodes=RAW_TWO_MODULES, edges=[]))
+        graph = _run(server.get_pipeline, client, pipeline_id=1900)["graph"]
+        assert [m["key"] for m in graph["modules"]] == ["g-3", "g-4"]
+        graph["modules"].reverse()
+        _save(client, graph)
+        (post,) = _posts(client)
+        assert post.kwargs["data"]["nodes"] == parse_nodes(json.dumps(RAW_TWO_MODULES))
+        assert post.kwargs["data"]["edges"] == []
+
+    # ----- keys -----
+
+    @pytest.mark.parametrize("explicit_first", [None, True, False])
+    def test_a_label_never_takes_a_stored_or_removed_number(self, explicit_first):
+        def edit(graph):
+            _remove(graph, "inputs", "g-5")
+            added, explicit = {"key": "added"}, {"key": "g-11"}
+            if explicit_first is None:
+                graph["inputs"].append(added)
+            else:
+                graph["inputs"] += [explicit, added] if explicit_first else [added, explicit]
+        _, sent = _roundtrip(edit)
+        added_key = _key_of(sent["nodes"], "added")
+        if explicit_first is None:
+            assert added_key == "g-10" and "g-5" not in sent["nodes"]
+        else:
+            assert added_key == "g-12" and sent["nodes"]["g-11"]["nodeSettings"] == {}
+
+    @pytest.mark.parametrize("label", ["g-05", "G-1", "g-5x", "g-5\n", "g-1234567890"])
+    def test_a_non_canonical_key_is_a_label(self, label):
+        def edit(graph):
+            _drop_settings(graph)
+            _relabel(graph, "g-5", label)
+        _, sent = _roundtrip(edit)
+        key = _key_of(sent["nodes"], "label")
+        assert NODE_KEY.fullmatch(key) and int(key.split("-")[1]) > 9
+        assert sent["nodes"][key]["nodeSettings"] == {} and label not in sent["nodes"] and "g-5" not in sent["nodes"]
+
+    @pytest.mark.parametrize("bad,number", [("legacy", "legacy"), ("g-05", "05"), ("g-1234567890", "1234567890")])
+    @pytest.mark.parametrize("connected", [True, False])
+    @pytest.mark.parametrize("with_settings", [True, False])
+    def test_a_saved_key_that_cannot_be_reused_is_refused(self, bad, number, connected, with_settings):
+        raw = {k: v for k, v in STORED_NODES_RAW.items() if k != "g-5"}
+        raw[bad] = STORED_NODES_RAW["g-5"]
+        edges = [STORED_EDGES[0].replace("-5_", f"-{number}_"), STORED_EDGES[1]]
+        client = _settings_client(details=_stored(nodes=raw, edges=edges))
+
+        def edit(graph):
+            assert _entry(graph, "inputs", bad)
+            if not with_settings:
+                _drop_settings(graph)
+            if not connected:
+                graph["connections"] = [c for c in graph["connections"] if c["from"] != f"g-{number}"]
+        detail = _refused(edit, client=client)
+        assert detail == (
+            f"The saved node key {bad!r} cannot be reused: it is not g-N, where N is a whole number of up to nine "
+            "digits without leading zeros. To save this node as a new one, give it a new label here and in its "
+            "connections, and include any settings it should have. get_pipeline can name this node differently "
+            "in connections, for example 'g-legacy' for 'legacy'.")
+
+        # A new label with its own settings saves under a fresh number.
+        client, graph = _new_graph(_settings_client(details=_stored(nodes=raw, edges=edges)))
+        _relabel(graph, bad, "fresh")
+        graph["connections"] = []
+        _save(client, graph)
+        (post,) = _posts(client)
+        assert post.kwargs["data"]["nodes"]["g-10"]["nodeSettings"] == INPUT_SETTINGS
+        assert bad not in post.kwargs["data"]["nodes"]
+
+    def test_a_saved_key_that_cannot_be_reused_does_not_block_when_left_out(self):
+        raw = {**STORED_NODES_RAW, "legacy": [50, 50, "inPro", "old", {}]}
+
+        def edit(graph):
+            _remove(graph, "inputs", "legacy")
+            graph["inputs"].append({"key": "added"})
+        _, sent = _roundtrip(edit, client=_settings_client(details=_stored(nodes=raw)))
+        assert "legacy" not in sent["nodes"] and sent["nodes"]["g-10"]["nodeName"] == "added"
+
+    def test_labels_skip_the_number_the_run_page_reads(self):
+        raw = {**STORED_NODES_RAW, "g-012": [60, 60, "inPro", "stray", {}]}
+
+        def edit(graph):
+            _remove(graph, "inputs", "g-012")
+            graph["inputs"].append({"key": "added"})
+        _, sent = _roundtrip(edit, client=_settings_client(details=_stored(nodes=raw)))
+        assert sent["nodes"][_key_of(sent["nodes"], "added")] is sent["nodes"]["g-13"]
+
+    @pytest.mark.parametrize("key,expected", [
+        ("g-5", "g-5"), ("g-05", "g-5"), ("g-5x", "g-5"), ("g-5\n", "g-5"), ("x-7", "g-7"), ("g-0", "g-0"), ("g-00", "g-0"),
+        ("legacy", None), ("g-legacy", None), ("g--5", None), ("g-1234567890", None), ("", None),
+        ("g-" + "9" * 5000, None),
+    ])
+    def test_page_key(self, key, expected):
+        assert server._page_key(key) == expected
+
+    def test_a_chosen_number_is_used_even_if_another_node_had_it(self):
+        raw = {"g-05": [10, 10, "inPro", "label", INPUT_SETTINGS], "g-2": STORED_NODES_RAW["g-2"],
+               "g-9": STORED_NODES_RAW["g-9"]}
+        edges = ["o-inPro-1-252-05_i-3017-0-252-2", STORED_EDGES[1]]
+
+        def edit(graph):
+            _drop_settings(graph)
+            _remove(graph, "modules", "g-7")
+            _relabel(graph, "g-05", "g-5")
+        client = _settings_client(details=_stored(nodes=raw, edges=edges))
+        _, sent = _roundtrip(edit, client=client)
+        assert "g-05" not in sent["nodes"] and sent["nodes"]["g-5"]["nodeSettings"] == {}
+        assert sent["edges"][0] == "o-inPro-1-252-5_i-3017-0-252-2"
+
+    @pytest.mark.parametrize("kind,extra", [
+        ("processes", {"process_id": 3017}), ("modules", {"pipeline_id": 1777}), ("inputs", {}), ("outputs", {})])
+    @pytest.mark.parametrize("entry", ["text", {}, {"key": 5}, {"key": ["g-1"]}])
+    def test_malformed_entries_still_get_the_existing_refusals(self, kind, extra, entry):
+        if isinstance(entry, dict):
+            entry = {**extra, **entry}
+        graph = dict(processes=[{"key": "check", "process_id": 3017}], modules=[], inputs=[], outputs=[], connections=[])
+        graph[kind] = [entry]
+        client = _settings_client()
+        with pytest.raises(ToolError) as refused:
+            _run(server.update_pipeline, client, pipeline_id=1900, confirm_update=True, **graph)
+        detail = json.loads(str(refused.value))["detail"]
+        if kind in ("processes", "modules") and entry == "text":
+            assert "positive whole number" in detail
+        else:
+            assert 'needs a "key" string' in detail
+        assert _posts(client) == []
+
+    # ----- settings refusals -----
+
+    @pytest.mark.parametrize("edit_kind,key,settings,expected", [
+        ("inputs", "g-5", {"bogus": 1}, "'g-5': setting 'bogus' is not a node setting."),
+        ("outputs", "report", {"pubWebApp": {}}, "'report': pubWebApp needs an \"app\" list of non-empty strings."),
+        ("inputs", "my g-5 copy", {"defVal": 5}, "'my g-5 copy': setting 'defVal' must be a string."),
+        ("inputs", "g-5", [], "'g-5': settings must be an object."),
+        ("inputs", "g-5", "", "'g-5': settings must be an object."),
+        ("inputs", "g-5", 0, "'g-5': settings must be an object."),
+        ("inputs", "g-5", False, "'g-5': settings must be an object."),
+    ])
+    def test_invalid_settings_are_refused_by_the_callers_key_before_any_read(self, edit_kind, key, settings, expected):
+        def edit(graph):
+            entry = graph[edit_kind][0]
+            entry["key"], entry["settings"] = key, settings
+        assert _refused(edit) == expected
+
+    @pytest.mark.parametrize("tool,extra", [
+        (server.create_pipeline_config, dict(name="n", pipeline_group_id=1)),
+        (server.create_pipeline, dict(name="n", pipeline_group_id=1, confirm_create=True)),
+    ])
+    def test_create_and_preview_refuse_invalid_settings_without_a_call(self, tool, extra):
+        client = _client(created={"id": 9})
+        graph = dict(GRAPH_1777, inputs=[{"key": "g-5", "name": "inputParam", "settings": []}], connections=[])
+        with pytest.raises(ToolError) as refused:
+            _run(tool, client, **extra, **graph)
+        assert json.loads(str(refused.value))["detail"] == "'g-5': settings must be an object."
+        client.call.assert_not_called()
+
+    def test_stored_settings_the_schema_refuses_are_not_saved_silently(self):
+        raw = {**STORED_NODES_RAW, "g-5": [10, 10, "inPro", "label", {"unknown": "x"}]}
+        client = _settings_client(details=_stored(nodes=raw))
+        detail = _refused(_drop_settings, client=client)
+        assert detail == ("'g-5': setting 'unknown' is not a node setting. These are the node's saved settings. "
+                          "Send corrected settings for it, or {} to clear them.")
+        _, sent = _roundtrip(lambda g: _entry(g, "inputs", "g-5").update(settings={}),
+                             client=_settings_client(details=_stored(nodes=raw)))
+        assert sent["nodes"]["g-5"]["nodeSettings"] == {}
+
+    # ----- publish -----
+
+    def test_publish_and_settings_pub_web(self):
+        _, sent = _roundtrip()   # both are "html" on g-9
+        assert sent["nodes"]["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
+        assert _refused(lambda g: _entry(g, "outputs", "g-9").update(publish="rdata")) == \
+            "'g-9': publish and settings pubWeb differ ('rdata' and 'html')."
+
+        def new_outputs(graph):
+            graph["outputs"] += [{"key": "n1", "name": "n1", "publish": "rdata"},
+                                 {"key": "n2", "name": "n2", "settings": {"pubWeb": "html", "pubDmeta": {"a": "b"}}}]
+        _, sent = _roundtrip(new_outputs)
+        assert sent["nodes"][_key_of(sent["nodes"], "n1")]["nodeSettings"] == {"pubWeb": "rdata"}
+        assert sent["nodes"][_key_of(sent["nodes"], "n2")]["nodeSettings"] == {"pubWeb": "html", "pubDmeta": {"a": "b"}}
+
+    @pytest.mark.parametrize("publish", [_MISSING, None, "", 0, False])
+    def test_a_missing_or_falsy_publish_keeps_the_stored_pub_web(self, publish):
+        def edit(graph):
+            output = graph["outputs"][0]
+            output.pop("settings")
+            if publish is _MISSING:
+                output.pop("publish")
+            else:
+                output["publish"] = publish
+        _, sent = _roundtrip(edit)
+        assert sent["nodes"]["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
+
+    def test_publish_with_the_settings_left_out_or_cleared(self):
+        def change(graph):
+            output = graph["outputs"][0]
+            output.pop("settings")
+            output["publish"] = "rdata"
+        _, sent = _roundtrip(change)
+        assert sent["nodes"]["g-9"]["nodeSettings"] == {**OUTPUT_SETTINGS, "pubWeb": "rdata"}
+
+        _, sent = _roundtrip(lambda g: g["outputs"][0].update(settings={}, publish="html"))
+        assert sent["nodes"]["g-9"]["nodeSettings"] == {"pubWeb": "html"}
+
+        _, sent = _roundtrip(lambda g: g["outputs"][0]["settings"].pop("pubWeb"))
+        assert sent["nodes"]["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
+
+        def both_removed(graph):
+            graph["outputs"][0]["settings"].pop("pubWeb")
+            graph["outputs"][0].pop("publish")
+        _, sent = _roundtrip(both_removed)
+        assert sent["nodes"]["g-9"]["nodeSettings"] == {k: v for k, v in OUTPUT_SETTINGS.items() if k != "pubWeb"}
+
+    @pytest.mark.parametrize("bad", [True, 5, ["html"]])
+    @pytest.mark.parametrize("where", ["new", "kept", "cleared"])
+    def test_a_truthy_publish_that_is_not_a_string_is_refused_before_any_read(self, bad, where):
+        def edit(graph):
+            if where == "new":
+                graph["outputs"].append({"key": "fresh", "publish": bad})
+                return
+            output = graph["outputs"][0]
+            if where == "kept":
+                output.pop("settings")
+            else:
+                output["settings"] = {}
+            output["publish"] = bad
+        label = "fresh" if where == "new" else "g-9"
+        assert _refused(edit) == f"'{label}': setting 'pubWeb' must be a string."
+
+    @pytest.mark.parametrize("stored", [{**OUTPUT_SETTINGS, "pubWeb": ""}, {k: v for k, v in OUTPUT_SETTINGS.items() if k != "pubWeb"}])
+    def test_an_empty_or_missing_stored_pub_web_is_replaced_by_publish(self, stored):
+        raw = {**STORED_NODES_RAW, "g-9": [40, 40, "outPro", "report", stored]}
+
+        def edit(graph):
+            graph["outputs"][0].pop("settings")
+            graph["outputs"][0]["publish"] = "html"
+        _, sent = _roundtrip(edit, client=_settings_client(details=_stored(nodes=raw)))
+        assert sent["nodes"]["g-9"]["nodeSettings"] == {**stored, "pubWeb": "html"}
+
+    def test_a_null_stored_pub_web_is_refused_as_saved_settings(self):
+        raw = {**STORED_NODES_RAW, "g-9": [40, 40, "outPro", "report", {**OUTPUT_SETTINGS, "pubWeb": None}]}
+
+        def edit(graph):
+            graph["outputs"][0].pop("settings")
+            graph["outputs"][0]["publish"] = "html"
+        assert _refused(edit, client=_settings_client(details=_stored(nodes=raw))) == (
+            "'g-9': setting 'pubWeb' must be a string. These are the node's saved settings. "
+            "Send corrected settings for it, or {} to clear them.")
+
+    # ----- edges -----
+
+    def test_1545_round_trips_its_edges_exactly(self):
+        client, graph = _new_graph(_client(details=DETAILS_1545, created={"id": 1545}), 1545)
+        out = _save(client, graph, 1545)
+        (post,) = _posts(client)
+        assert post.kwargs["data"]["edges"] == EDGES_1545
+        assert out["edges"] == EDGES_1545
+
+    def test_swapped_ends_and_another_input_slot_are_saved_as_stored(self):
+        edges = ["i-3017-0-252-2_o-inPro-0-252-5", "o-3017-0-201-2_i-outPro-1-201-9"]
+        _, sent = _roundtrip(client=_settings_client(details=_stored(edges=edges)))
+        assert sent["edges"] == edges
+        assert sent["nodes"] == STORED_NODES
+
+        swapped = [_swap(EDGES_1545[0])] + EDGES_1545[1:]
+        _, sent = _roundtrip(client=_client(details=_details_1545(swapped), created={"id": 1545}), pipeline_id=1545)
+        assert sent["edges"] == swapped
+
+    def test_one_input_with_two_stored_ends_keeps_both_module_ports(self):
+        edges = list(EDGES_1545)
+        edges[3] = "o-inPro-1-547-9_i-2356-2-638-0"
+        _, sent = _roundtrip(client=_client(details=_details_1545(edges), created={"id": 1545}), pipeline_id=1545)
+        assert sent["edges"] == edges
+        assert len(_input_ports(edges)) == 3
+        assert len(_input_ports(sent["edges"])) == 3
+        assert [p["name"] for p in _input_ports(sent["edges"])] == ["samplesheet", "metadatasheet", "metadatasheet"]
+
+    def test_a_port_that_has_changed_is_rebuilt(self):
+        edges = ["o-inPro-1-999-5_i-3017-0-999-2", STORED_EDGES[1]]
+        _, sent = _roundtrip(client=_settings_client(details=_stored(edges=edges)))
+        assert sent["edges"] == ["o-inPro-1-252-5_i-3017-0-252-2", STORED_EDGES[1]]
+
+    @pytest.mark.parametrize("new_first", [True, False])
+    def test_a_new_connection_takes_its_inputs_saved_end(self, new_first):
+        def edit(graph):
+            graph["processes"].append({"key": "second", "process_id": 2356})
+            new = {"from": "g-9", "to": "second", "input": 1}
+            graph["connections"] = [new] + graph["connections"] if new_first else graph["connections"] + [new]
+        client = _client(details=DETAILS_1545, created={"id": 1545})
+        _, sent = _roundtrip(edit, client=client, pipeline_id=1545)
+        added = [e for e in sent["edges"] if e not in EDGES_1545]
+        assert len(added) == 1 and added[0].startswith("o-inPro-1-638-9_")
+        assert [e for e in sent["edges"] if e in EDGES_1545] == EDGES_1545
+        assert sent["edges"][0 if new_first else -1] == added[0]
+
+    def test_a_node_that_now_has_another_kind_is_rebuilt_not_reused(self):
+        rebuilt, swapped = "o-inPro-1-252-2_pi-3017-0-252-1", "pi-3017-0-252-1_o-inPro-1-252-2"
+        stored = {"g-1": {"param": "p1777"}, "g-2": {"param": "inPro"}}
+        same = {"g-1": {"param": "p1777"}, "g-2": {"param": "inPro"}}
+        changed = {"g-1": {"param": "p1778"}, "g-2": {"param": "inPro"}}
+        assert server._reuse_stored_edges(same, [rebuilt], stored, [swapped]) == [swapped]
+        assert server._reuse_stored_edges(changed, [rebuilt], stored, [swapped]) == [rebuilt]
+
+    def test_a_connection_stored_twice_is_saved_once_with_the_first_stored_string(self):
+        edges = [_swap(STORED_EDGES[0]), STORED_EDGES[0], STORED_EDGES[1]]
+        _, sent = _roundtrip(client=_settings_client(details=_stored(edges=edges)))
+        assert sent["edges"] == [_swap(STORED_EDGES[0]), STORED_EDGES[1]]
+
+    def test_malformed_stored_edges_are_skipped(self):
+        nodes = {"g-5": {"param": "inPro"}, "g-2": {"param": "3017"}, "g-9": {"param": "outPro"}}
+        stored = ["bad", "x_y", 5, _swap(STORED_EDGES[0])]
+        assert server._reuse_stored_edges(nodes, STORED_EDGES, nodes, stored) == [_swap(STORED_EDGES[0]), STORED_EDGES[1]]
+
+    def test_a_type_mismatch_is_refused_even_when_it_is_already_stored(self):
+        edges = EDGES_1545 + ["o-2356-0-385-0_i-2357-0-639-5"]
+        client = _client(details=_details_1545(edges), created={"id": 1545})
+        client, graph = _new_graph(client, 1545)
+        with pytest.raises(ToolError) as refused:
+            _save(client, graph, 1545)
+        assert "wants" in json.loads(str(refused.value))["detail"]
+        assert _posts(client) == []
+
+    def test_module_edges_keep_their_stored_ends(self):
+        swapped = ["pi-3017-0-252-1_o-inPro-1-252-2", "po-3017-0-201-1_i-outPro-1-201-3"]
+        details = _with_edges(DETAILS_1800, 1800, swapped)
+        client = _client(details=details, modules={1777: DETAILS_1777}, created={"id": 1800})
+        _, sent = _roundtrip(client=client, pipeline_id=1800)
+        assert sent["edges"] == swapped
+
+    def test_a_module_end_with_an_old_parameter_id_is_rebuilt(self):
+        edges = ["o-inPro-1-999-2_pi-3017-0-999-1", "i-outPro-1-201-3_po-3017-0-201-1"]
+        client = _client(details=_with_edges(DETAILS_1800, 1800, edges), modules={1777: DETAILS_1777}, created={"id": 1800})
+        _, sent = _roundtrip(client=client, pipeline_id=1800)
+        assert sent["edges"] == ["o-inPro-1-252-2_pi-3017-0-252-1", "i-outPro-1-201-3_po-3017-0-201-1"]
+
+    # ----- create and preview -----
+
+    def test_create_and_preview_honor_explicit_keys_and_settings(self):
+        graph = dict(
+            processes=[{"key": "g-3", "process_id": 3017, "settings": PROBE}],
+            inputs=[{"key": "label", "name": "inputParam"}],
+            outputs=[{"key": "report", "name": "outputParam", "settings": {"pubWeb": "html"}}],
+            connections=[{"from": "label", "to": "g-3"}, {"from": "g-3", "to": "report"}],
+        )
+        client = _client(created={"id": 9})
+        out = _run(server.create_pipeline_config, client, name="x", pipeline_group_id=1, **graph)
+        assert out["nodes"]["g-3"]["nodeSettings"] == PROBE
+        assert out["nodes"]["g-4"]["nodeName"] == "inputParam" and out["nodes"]["g-4"]["nodeSettings"] == {}
+        assert out["nodes"]["g-5"]["nodeSettings"] == {"pubWeb": "html"}
+        _run(server.create_pipeline, client, name="x", pipeline_group_id=1, confirm_create=True, **graph)
+        (post,) = _posts(client)
+        assert post.kwargs["data"]["nodes"]["g-3"]["nodeSettings"] == PROBE
+        assert sorted(post.kwargs["data"]["nodes"]) == ["g-3", "g-4", "g-5"]
+        assert not [e for m, e in _calls(client) if e.endswith("/details")]
+
+    # ----- kept (used by a later task) and copies -----
+
+    def _stored_graph(self):
+        graph = server._graph_arguments(copy.deepcopy(STORED_NODES), STORED_EDGES)
+        _drop_settings(graph)
+        return graph
+
+    def _build(self, graph, kept):
+        return server._build_pipeline(
+            _settings_client(), graph["processes"], graph["connections"], graph["inputs"], graph["outputs"],
+            graph["modules"], pipeline_id=1900, stored_nodes=copy.deepcopy(STORED_NODES),
+            stored_edges=list(STORED_EDGES), kept=kept)
+
+    def test_kept_lists_nodes_that_kept_a_setting_in_build_order(self):
+        kept = []
+        builder, labels = self._build(self._stored_graph(), kept)
+        assert kept == [
+            {"key": "g-2", "name": "check", "kind": "process", "settings": ["pubWebApp"]},
+            {"key": "g-7", "name": "Inner module", "kind": "module", "settings": ["pubWebApp"]},
+            {"key": "g-5", "name": "label", "kind": "input", "settings": sorted(INPUT_SETTINGS)},
+            {"key": "g-9", "name": "report", "kind": "output", "settings": sorted(OUTPUT_SETTINGS)},
+        ]
+        assert builder.nodes == STORED_NODES and labels == {k: k for k in STORED_NODES}
+
+    def test_kept_leaves_out_pub_web_when_publish_changes_it(self):
+        graph = self._stored_graph()
+        graph["outputs"][0]["publish"] = "rdata"
+        kept = []
+        builder, _ = self._build(graph, kept)
+        assert kept[-1] == {"key": "g-9", "name": "report", "kind": "output",
+                            "settings": sorted(n for n in OUTPUT_SETTINGS if n != "pubWeb")}
+        assert builder.nodes["g-9"]["nodeSettings"]["pubWeb"] == "rdata"
+
+    def test_kept_leaves_out_explicit_cleared_and_unmatched_nodes(self):
+        graph = self._stored_graph()
+        graph["processes"][0]["settings"] = {}
+        graph["inputs"][0]["settings"] = dict(INPUT_SETTINGS)
+        graph["outputs"] = [{"key": "fresh"}]
+        graph["connections"] = []
+        kept = []
+        self._build(graph, kept)
+        assert kept == [{"key": "g-7", "name": "Inner module", "kind": "module", "settings": ["pubWebApp"]}]
+
+    def test_without_kept_nothing_is_recorded(self):
+        builder, _ = self._build(self._stored_graph(), None)
+        assert builder.nodes == STORED_NODES
+
+    def test_resolve_settings_does_not_change_what_it_is_given(self):
+        stored = copy.deepcopy(STORED_NODES)
+        before_stored = copy.deepcopy(stored)
+
+        spec = {"key": "g-9", "publish": "html", "settings": copy.deepcopy({k: v for k, v in OUTPUT_SETTINGS.items() if k != "pubWeb"})}
+        before_spec = copy.deepcopy(spec)
+        result, kept = server._resolve_settings(spec, "output", "outPro", stored)
+        assert result["pubWeb"] == "html" and kept == []
+        result["pubWebApp"]["app"].append("9")
+        result["pubDmeta"]["feature"] = "changed"
+        assert spec == before_spec and stored == before_stored
+
+        spec = {"key": "g-9", "publish": "rdata"}
+        result, kept = server._resolve_settings(spec, "output", "outPro", stored)
+        assert result["pubWeb"] == "rdata"
+        assert kept == sorted(n for n in OUTPUT_SETTINGS if n != "pubWeb")
+        result["pubWebApp"]["app"].append("9")
+        result["pubDmeta"]["feature"] = "changed"
+        assert spec == {"key": "g-9", "publish": "rdata"} and stored == before_stored
+        assert stored["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
+
+
+def _with_edges(details, pipeline_id, edges):
+    """Details of a pipeline with its saved edges replaced."""
+    changed = json.loads(json.dumps(details))
+    changed["pipeline"][f"main_pipeline_{pipeline_id}"]["edges"] = json.dumps({"edges": edges})
+    return changed
