@@ -10000,18 +10000,32 @@ def _with_doc(text):
 
 
 _PIPELINE_GRAPH_HELP = """
-    processes: list of {"key", "process_id", "name"?, "x"?, "y"?}. `key` is any
-      label you choose; connections refer to nodes by it.
-    modules: list of {"key", "pipeline_id", "name"?, "x"?, "y"?}, other
-      pipelines used as nodes. `name` defaults to the module pipeline's name.
-      get_pipeline_ports(pipeline_id) lists a module's inputs and outputs. A
-      module may not hold the pipeline being saved, and modules nest at most
-      five deep.
-    inputs: list of {"key", "name"?, "x"?, "y"?}, the pipeline inputs. `name`
-      is the field label on the run page (defaults to the key).
-    outputs: list of {"key", "name"?, "publish"?, "x"?, "y"?}, the pipeline
-      outputs. `publish` (html, rdata, ...) shows the output as a report of
-      that type.
+    processes: list of {"key", "process_id", "name"?, "settings"?, "x"?, "y"?}.
+      Connections refer to nodes by `key`. A `key` that is `g-` plus a whole
+      number of up to nine digits without leading zeros (g-5) becomes the
+      node's key; any other string is a label and gets a fresh number.
+    modules: list of {"key", "pipeline_id", "name"?, "settings"?, "x"?, "y"?},
+      other pipelines used as nodes. `name` defaults to the module pipeline's
+      name. get_pipeline_ports(pipeline_id) lists a module's inputs and
+      outputs. A module may not hold the pipeline being saved, and modules
+      nest at most five deep.
+    inputs: list of {"key", "name"?, "settings"?, "x"?, "y"?}, the pipeline
+      inputs. `name` is the field label on the run page (defaults to the key).
+    outputs: list of {"key", "name"?, "publish"?, "settings"?, "x"?, "y"?}, the
+      pipeline outputs. `publish` (html, rdata, ...) shows the output as a
+      report of that type.
+    settings: `settings` on an entry of any kind is the node's settings
+      object. `defVal`, `dropDown`, `showSett`, `inDescOpt`, `inLabelOpt` and
+      `pubWeb` are strings ("" is allowed, null is not). `pubDmeta` is an
+      object. `pubWebApp` is an object with a required `app`, a list of
+      non-empty strings that may be empty. In `pubWebApp`, `launchRunParam` is
+      a non-empty string or null, and `extension`, `launchRunCheck`,
+      `launchRunId` and `mountAppFile` are strings. Unknown names are refused.
+      `{}` or null means no settings. On an output, `publish` is shorthand for
+      `settings.pubWeb`; a truthy `publish` that is not a string is refused,
+      and so is one that differs from `settings.pubWeb`. Entries without
+      `settings` start with none (plus `publish` on an output), because there
+      is no saved node to keep them from.
     connections: list of {"from", "to", "output"?, "input"?}. Edges run from a
       process, module or pipeline input to a process, module or pipeline
       output. `output` and `input` pick a process's port by 0-based slot,
@@ -10042,7 +10056,12 @@ def get_pipeline(pipeline_id: int) -> str:
     `graph` is the same graph as the processes, modules, inputs, outputs and
     connections arguments that update_pipeline and create_pipeline take, keyed
     by node key (g-N) with every port picked by slot. Change it and pass it
-    back to save an edited graph.
+    back to save an edited graph. An entry carries its saved `settings`, and an
+    output also carries `publish`. The graph shows both `publish` and
+    `settings.pubWeb`, so to change an output's report type change both, or
+    remove `publish` and edit `settings`. To clear it, remove `publish`, remove
+    `pubWeb` from `settings`, and still send `settings`, as `{}` if nothing is
+    left. update_pipeline has the rest of the rules.
     """
     try:
         via_client = get_client()
@@ -10118,6 +10137,11 @@ _CREATE_PIPELINE_CONFIG_DOC = """
     out, and `unconnected_inputs` (process inputs nothing feeds, which a run
     cannot fill unless they are optional). A refused connection raises an error
     naming the node by your key.
+
+    The preview does not read the saved pipeline: it cannot show which settings
+    or edge text an update will keep, its numbers for new labels can differ,
+    and an update can refuse a graph the preview accepts (a saved key that
+    cannot be reused, or invalid kept settings).
 """ + _PIPELINE_GRAPH_HELP + """
     Example (ids are placeholders): processes=[{"key": "check", "process_id": 3017}],
       inputs=[{"key": "label", "name": "inputParam"}],
@@ -10289,14 +10313,47 @@ _UPDATE_PIPELINE_DOC = """
     holds, this pipeline or any revision of it.
 
     The graph replaces the old one entirely: pass every process, module,
-    input, output and connection the pipeline should have. get_pipeline's
-    `graph` holds the current graph in exactly these arguments; edit it and
-    pass it back. `name`, `summary`, `description` and `script_pipe_header`
-    (the pipeline header, Groovy placed before the workflow) change only when
+    input, output and connection the pipeline should have. Node settings are
+    the one thing it can keep, as described below. get_pipeline's `graph`
+    holds the current graph in exactly these arguments; edit it and pass it
+    back. `name`, `summary`, `description` and `script_pipe_header` (the
+    pipeline header, Groovy placed before the workflow) change only when
     given; every other field, the saved header included, is kept.
+
+    Keys. A `g-N` key means that saved node: use any other label for a new
+    node. A `g-N` number chosen for a different node can pick up the saved
+    options of runs made from this pipeline, so use a label for an unrelated
+    node. A saved key that cannot be reused (it is not `g-N` as described
+    below) is refused: use a new label and include any settings the node
+    should have.
+
+    Settings. An entry without `settings` keeps the saved settings of the node
+    with that key and kind (same process id, module pipeline id, or input or
+    output). `{}` or null clears them, and an object replaces every setting
+    and does not merge. On an output without `settings`, a given `publish`
+    replaces the kept `pubWeb` and every other kept setting stays; a `publish`
+    left out leaves the kept `pubWeb` alone. `get_pipeline` shows both
+    `publish` and `settings.pubWeb`, so change both, or remove `publish` and
+    edit `settings`. If the values differ, the save is refused; if only `pubWeb` is
+    removed, `publish` puts it back. To clear it, remove `publish`, remove
+    `pubWeb` from `settings`, and still send `settings`, as `{}` if nothing is
+    left.
+
+    Edges: unchanged connections keep their saved edge text, unless a process
+    or module port has changed.
+
+    Check the graph with create_pipeline_config first. The preview does not
+    read the saved pipeline: it cannot show which settings or edge text an
+    update will keep, its numbers for new labels can differ, and an update can
+    refuse a graph the preview accepts (a saved key that cannot be reused, or
+    invalid kept settings).
 """ + _PIPELINE_GRAPH_HELP + """
-    Returns the saved edges, the connections spelled out, and
-    `previous_edges`, the graph before the save.
+    Returns the saved edges, the connections spelled out, `previous_edges`
+    (the graph before the save) and `kept_settings`. `kept_settings` lists, as
+    `key`, `name`, `kind` and `settings` (the setting names), only nodes whose
+    `settings` were left out, and only settings whose saved value did not
+    change; it is [] when nothing was kept. The save has already happened:
+    check that each listed node is the one you meant.
 """
 
 
@@ -10368,9 +10425,10 @@ def update_pipeline(
     _refuse_shared_pipeline(current, pipeline_id)
     revision_ids = _revision_ids(via_client, pipeline_id) if modules else None
 
+    kept = []
     builder, labels = _build_pipeline(via_client, processes, connections, inputs, outputs, modules,
                                       pipeline_id=pipeline_id, revision_ids=revision_ids,
-                                      stored_nodes=current["nodes"], stored_edges=current["edges"])
+                                      stored_nodes=current["nodes"], stored_edges=current["edges"], kept=kept)
     changes = {"nodes": builder.nodes, "edges": builder.edges}
     changes.update(remove_none({"name": name, "summary": summary, "description": description,
                                 "scriptPipeHeader": script_pipe_header}))
@@ -10387,6 +10445,7 @@ def update_pipeline(
         "connections": described,
         "unconnected_inputs": unconnected,
         "previous_edges": current["edges"],
+        "kept_settings": kept,
         "next_steps": [f"get_pipeline({pipeline_id}) to check the saved graph."],
     }, indent=2)
 

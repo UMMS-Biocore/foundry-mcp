@@ -171,13 +171,13 @@ Create, explore, and manage bioinformatics pipelines.
 | `list_process_parameters`   | List all available parameter definitions            |
 | `get_process_parameters`    | Get parameters filtered by name, type, or qualifier |
 | `create_process_parameter`  | Create new parameter definition                     |
-| `get_pipeline`              | Read a pipeline's fields and graph, each connection named by process and port |
+| `get_pipeline`              | Read a pipeline's fields and graph, each connection named by process and port, each node with its `settings` |
 | `get_pipeline_ports`        | List a pipeline's inputs and outputs as a module, with their slots and types |
 | `create_pipeline_config`    | Preview a pipeline built from processes and modules, type checking every connection (writes nothing) |
 | `create_pipeline`           | Create that pipeline, private, after the user confirms (`confirm_create`) |
 | `list_pipeline_revisions`   | List a pipeline's revisions; each has its own pipeline id |
 | `export_pipeline_wdl`       | Export a pipeline as a WDL package, with its required inputs and the reason for each placeholder task (writes nothing) |
-| `update_pipeline`           | Save a new graph over a private, unpinned pipeline in place, after the user confirms (`confirm_update`) |
+| `update_pipeline`           | Save a new graph over a private, unpinned pipeline in place, after the user confirms (`confirm_update`). Entries sent without `settings` keep the saved ones, and `kept_settings` lists them |
 
 ---
 

@@ -791,7 +791,7 @@ def test_the_installed_sdk_passes_the_check_and_get_pipeline_still_reads_on_an_o
 
 
 # ---------------------------------------------------------------------------
-# update_pipeline keeps node settings, node keys and edge text (Task 6)
+# update_pipeline keeps node settings, node keys and edge text
 # ---------------------------------------------------------------------------
 
 STORED_NODES = parse_nodes(json.dumps(STORED_NODES_RAW))
@@ -1365,7 +1365,7 @@ class TestUpdateSettings:
         assert sorted(post.kwargs["data"]["nodes"]) == ["g-3", "g-4", "g-5"]
         assert not [e for m, e in _calls(client) if e.endswith("/details")]
 
-    # ----- kept (used by a later task) and copies -----
+    # ----- kept and copies -----
 
     def _stored_graph(self):
         graph = server._graph_arguments(copy.deepcopy(STORED_NODES), STORED_EDGES)
@@ -1439,3 +1439,232 @@ def _with_edges(details, pipeline_id, edges):
     changed = json.loads(json.dumps(details))
     changed["pipeline"][f"main_pipeline_{pipeline_id}"]["edges"] = json.dumps({"edges": edges})
     return changed
+
+
+# ---------------------------------------------------------------------------
+# update_pipeline lists the nodes whose saved settings were kept
+# ---------------------------------------------------------------------------
+
+KEPT_ALL = [
+    {"key": "g-2", "name": "check", "kind": "process", "settings": ["pubWebApp"]},
+    {"key": "g-5", "name": "label", "kind": "input",
+     "settings": ["defVal", "dropDown", "inDescOpt", "inLabelOpt", "showSett"]},
+    {"key": "g-7", "name": "Inner module", "kind": "module", "settings": ["pubWebApp"]},
+    {"key": "g-9", "name": "report", "kind": "output", "settings": ["pubDmeta", "pubWeb", "pubWebApp"]},
+]
+SETTING_NAMES = ["defVal", "dropDown", "showSett", "inDescOpt", "inLabelOpt", "pubWeb", "pubDmeta", "pubWebApp"]
+PIPELINE_TOOLS = ["create_pipeline_config", "create_pipeline", "update_pipeline"]
+CLEAR_PUB_WEB = "remove `publish`, remove `pubWeb` from `settings`, and still send `settings`, as `{}` if nothing is left"
+
+
+def _saved(edit=None, client=None):
+    """get_pipeline, an optional edit of its graph, update_pipeline.
+
+    Returns (the response, the nodes that were posted).
+    """
+    client, graph = _new_graph(client)
+    if edit is not None:
+        graph = _edited(graph, edit)
+    out = _save(client, graph)
+    (post,) = _posts(client)
+    return out, post.kwargs["data"]["nodes"]
+
+
+def _by_key(out):
+    return sorted(out["kept_settings"], key=lambda entry: entry["key"])
+
+
+def _words(tool):
+    return " ".join(_tools()[tool].description.split())
+
+
+def _stored_with(node, settings):
+    """A client whose saved node `node` carries these settings in place of the usual ones."""
+    raw = copy.deepcopy(STORED_NODES_RAW)
+    raw[node][4] = settings
+    return _settings_client(details=_stored(nodes=raw))
+
+
+class TestKeptSettings:
+    def test_a_graph_without_settings_lists_every_node_that_kept_some(self):
+        out, nodes = _saved(_drop_settings)
+        assert _by_key(out) == KEPT_ALL
+        assert len(out["kept_settings"]) == 4
+        assert nodes["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
+
+    def test_an_unchanged_graph_lists_nothing(self):
+        out, _ = _saved()
+        assert out["kept_settings"] == []
+
+    def test_a_node_saved_with_empty_settings_is_not_listed(self):
+        out, nodes = _saved(_drop_settings, client=_stored_with("g-5", {}))
+        assert [e["key"] for e in _by_key(out)] == ["g-2", "g-7", "g-9"]
+        assert nodes["g-5"]["nodeSettings"] == {}
+
+    def test_a_node_sent_with_empty_settings_is_not_listed(self):
+        def edit(graph):
+            _drop_settings(graph)
+            _entry(graph, "inputs", "g-5")["settings"] = {}
+        out, nodes = _saved(edit)
+        assert [e["key"] for e in _by_key(out)] == ["g-2", "g-7", "g-9"]
+        assert nodes["g-5"]["nodeSettings"] == {}
+
+    def test_a_label_matching_nothing_is_not_listed(self):
+        def edit(graph):
+            _drop_settings(graph)
+            _relabel(graph, "g-5", "fresh")
+        out, nodes = _saved(edit)
+        assert [e["key"] for e in _by_key(out)] == ["g-2", "g-7", "g-9"]
+        assert [n["nodeSettings"] for n in nodes.values() if n["nodeName"] == "label"] == [{}]
+
+    def test_an_unused_g_number_matching_nothing_is_not_listed(self):
+        def edit(graph):
+            _drop_settings(graph)
+            _relabel(graph, "g-5", "g-6")
+        out, nodes = _saved(edit)
+        assert [e["key"] for e in _by_key(out)] == ["g-2", "g-7", "g-9"]
+        assert nodes["g-6"]["nodeName"] == "label" and nodes["g-6"]["nodeSettings"] == {}
+
+    def test_a_saved_key_used_by_another_kind_of_node_is_not_listed(self):
+        def edit(graph):
+            _drop_settings(graph)
+            _entry(graph, "processes", "g-2")["process_id"] = 2357
+            graph["connections"] = [c for c in graph["connections"] if "g-2" not in (c["from"], c["to"])]
+        out, nodes = _saved(edit)
+        assert [e["key"] for e in _by_key(out)] == ["g-5", "g-7", "g-9"]
+        assert nodes["g-2"]["param"] == "2357" and nodes["g-2"]["nodeSettings"] == {}
+
+    def test_publish_that_changes_pub_web_lists_the_other_kept_settings(self):
+        def edit(graph):
+            _drop_settings(graph)
+            _entry(graph, "outputs", "g-9")["publish"] = "rdata"
+        out, nodes = _saved(edit)
+        assert next(e for e in out["kept_settings"] if e["key"] == "g-9")["settings"] == ["pubDmeta", "pubWebApp"]
+        assert nodes["g-9"]["nodeSettings"]["pubWeb"] == "rdata"
+
+    def test_publish_equal_to_the_saved_value_lists_pub_web_too(self):
+        def edit(graph):
+            _drop_settings(graph)
+            _entry(graph, "outputs", "g-9")["publish"] = "html"
+        out, _ = _saved(edit)
+        assert next(e for e in out["kept_settings"] if e["key"] == "g-9")["settings"] == [
+            "pubDmeta", "pubWeb", "pubWebApp"]
+
+    def test_publish_over_a_node_that_stores_only_pub_web_does_not_list_it(self):
+        def edit(graph):
+            _drop_settings(graph)
+            _entry(graph, "outputs", "g-9")["publish"] = "rdata"
+        out, nodes = _saved(edit, client=_stored_with("g-9", {"pubWeb": "html"}))
+        assert [e["key"] for e in _by_key(out)] == ["g-2", "g-5", "g-7"]
+        assert nodes["g-9"]["nodeSettings"] == {"pubWeb": "rdata"}
+
+    def test_publish_removed_and_empty_settings_clear_pub_web(self):
+        def edit(graph):
+            entry = _entry(graph, "outputs", "g-9")
+            entry.pop("publish", None)
+            entry["settings"] = {}
+        out, nodes = _saved(edit, client=_stored_with("g-9", {"pubWeb": "html"}))
+        assert nodes["g-9"]["nodeSettings"] == {}
+        assert out["kept_settings"] == []
+
+    def test_an_output_with_neither_publish_nor_settings_keeps_pub_web(self):
+        def edit(graph):
+            entry = _entry(graph, "outputs", "g-9")
+            entry.pop("publish", None)
+            entry.pop("settings", None)
+        out, nodes = _saved(edit, client=_stored_with("g-9", {"pubWeb": "html"}))
+        assert nodes["g-9"]["nodeSettings"] == {"pubWeb": "html"}
+        assert out["kept_settings"] == [{"key": "g-9", "name": "report", "kind": "output", "settings": ["pubWeb"]}]
+
+    def test_the_response_has_exactly_the_known_keys(self):
+        out, _ = _saved(_drop_settings)
+        assert sorted(out) == sorted(["pipeline_id", "edges", "connections", "unconnected_inputs",
+                                      "previous_edges", "next_steps", "kept_settings"])
+        assert out["next_steps"] == ["get_pipeline(1900) to check the saved graph."]
+        assert out["pipeline_id"] == 1900
+
+    def test_each_save_returns_its_own_list(self):
+        first, _ = _saved(_drop_settings)
+        second, _ = _saved()
+        assert len(first["kept_settings"]) == 4 and second["kept_settings"] == []
+
+    # ----- help text: short phrases for each rule, on whitespace collapsed text -----
+
+    @pytest.mark.parametrize("tool", PIPELINE_TOOLS)
+    def test_shared_help_states_the_key_and_settings_rules(self, tool):
+        text = _words(tool)
+        assert "any label you choose" not in text
+        for name in SETTING_NAMES:
+            assert f"`{name}`" in text
+        assert "`g-`" in text and "up to nine digits" in text
+        assert "any other string is a label" in text
+        assert "`settings` on an entry of any kind" in text
+        assert "`{}` or null means no settings" in text
+        assert "`publish` is shorthand for `settings.pubWeb`" in text
+        assert "without `settings` start with none" in text
+        assert "`launchRunParam` is a non-empty string or null" in text
+        assert "Unknown names are refused" in text
+        assert "truthy `publish` that is not a string is refused" in text
+
+    def test_create_help_says_nothing_about_a_saved_graph(self):
+        for tool in ("create_pipeline_config", "create_pipeline"):
+            text = _words(tool)
+            assert "kept_settings" not in text
+            assert "keeps the saved settings" not in text
+
+    def test_update_help_states_the_keep_rules(self):
+        text = _words("update_pipeline")
+        for phrase in ("`g-N`", "`settings`", "`kept_settings`", "replaces"):
+            assert phrase in text
+        assert "`g-N` key means that saved node" in text
+        assert "use any other label for a new node" in text
+        assert "keeps the saved settings of the node with that key and kind" in text
+        assert "`{}` or null clears them" in text
+        assert "an object replaces every setting" in text
+        assert "does not merge" in text
+        assert "The graph replaces the old one entirely: pass every" in text
+        assert "unchanged connections keep their saved edge text" in text
+        assert "unless a process or module port has changed" in text
+
+    def test_update_help_says_what_to_do_about_publish(self):
+        text = _words("update_pipeline")
+        assert "`get_pipeline` shows both `publish` and `settings.pubWeb`" in text
+        assert "change both" in text
+        assert "the save is refused" in text
+        assert "puts it back" in text
+        assert CLEAR_PUB_WEB in text
+
+    def test_update_help_says_what_to_do_about_chosen_numbers_and_saved_keys(self):
+        text = _words("update_pipeline")
+        assert "can pick up the saved options of runs" in text
+        assert "use a label for an unrelated node" in text
+        assert "cannot be reused" in text
+        assert "use a new label and include any settings the node should have" in text
+
+    def test_update_help_describes_kept_settings_in_the_returns_part(self):
+        text = _words("update_pipeline")
+        returns = text[text.index("Returns "):]
+        assert "`kept_settings`" in returns
+        assert "`key`, `name`, `kind` and `settings`" in returns
+        assert "only nodes whose `settings` were left out" in returns
+        assert "only settings whose saved value did not change" in returns
+        assert "The save has already happened" in returns
+        assert "check that each listed node is the one you meant" in returns
+
+    @pytest.mark.parametrize("tool", ["create_pipeline_config", "update_pipeline"])
+    def test_preview_limit_is_stated(self, tool):
+        text = _words(tool)
+        assert "The preview does not read the saved pipeline" in text
+        assert "cannot show which settings or edge text an update will keep" in text
+        assert "numbers for new labels can differ" in text
+        assert "an update can refuse a graph the preview accepts" in text
+
+    def test_create_pipeline_does_not_describe_the_preview(self):
+        assert "The preview does not read the saved pipeline" not in _words("create_pipeline")
+
+    def test_get_pipeline_help_states_the_publish_rule(self):
+        text = _words("get_pipeline")
+        assert "`settings`" in text
+        assert "`publish` and `settings.pubWeb`" in text
+        assert "change both" in text
+        assert CLEAR_PUB_WEB in text
