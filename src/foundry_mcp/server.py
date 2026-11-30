@@ -10023,9 +10023,10 @@ _PIPELINE_GRAPH_HELP = """
       `launchRunId` and `mountAppFile` are strings. Unknown names are refused.
       `{}` or null means no settings. On an output, `publish` is shorthand for
       `settings.pubWeb`; a truthy `publish` that is not a string is refused,
-      and so is one that differs from `settings.pubWeb`. Entries without
-      `settings` start with none (plus `publish` on an output), because there
-      is no saved node to keep them from.
+      and so is one that differs from `settings.pubWeb`. When there is no saved
+      node to keep them from (always in `create_pipeline` and the preview, and
+      for a new label in an update), entries without `settings` start with
+      none (plus `publish` on an output).
     connections: list of {"from", "to", "output"?, "input"?}. Edges run from a
       process, module or pipeline input to a process, module or pipeline
       output. `output` and `input` pick a process's port by 0-based slot,
@@ -10313,8 +10314,9 @@ _UPDATE_PIPELINE_DOC = """
     holds, this pipeline or any revision of it.
 
     The graph replaces the old one entirely: pass every process, module,
-    input, output and connection the pipeline should have. Node settings are
-    the one thing it can keep, as described below. get_pipeline's `graph`
+    input, output and connection the pipeline should have. The exceptions are
+    the node settings and saved edge text that are kept, as described below.
+    get_pipeline's `graph`
     holds the current graph in exactly these arguments; edit it and pass it
     back. `name`, `summary`, `description` and `script_pipe_header` (the
     pipeline header, Groovy placed before the workflow) change only when

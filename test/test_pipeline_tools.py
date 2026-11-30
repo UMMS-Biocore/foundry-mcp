@@ -1601,7 +1601,10 @@ class TestKeptSettings:
         assert "`settings` on an entry of any kind" in text
         assert "`{}` or null means no settings" in text
         assert "`publish` is shorthand for `settings.pubWeb`" in text
-        assert "without `settings` start with none" in text
+        assert ("When there is no saved node to keep them from (always in `create_pipeline` and the preview, "
+                "and for a new label in an update), entries without `settings` start with none "
+                "(plus `publish` on an output)") in text
+        assert "because there is no saved node to keep them from" not in text
         assert "`launchRunParam` is a non-empty string or null" in text
         assert "Unknown names are refused" in text
         assert "truthy `publish` that is not a string is refused" in text
@@ -1625,6 +1628,16 @@ class TestKeptSettings:
         assert "The graph replaces the old one entirely: pass every" in text
         assert "unchanged connections keep their saved edge text" in text
         assert "unless a process or module port has changed" in text
+
+    def test_update_help_names_the_exceptions_to_replacing_the_graph(self):
+        text = _words("update_pipeline")
+        assert "The exceptions are the node settings and saved edge text that are kept, as described below" in text
+        assert "Node settings are the one thing it can keep" not in text
+
+    def test_update_help_makes_the_start_empty_rule_conditional(self):
+        text = _words("update_pipeline")
+        assert "When there is no saved node to keep them from" in text
+        assert "An entry without `settings` keeps the saved settings" in text
 
     def test_update_help_says_what_to_do_about_publish(self):
         text = _words("update_pipeline")
