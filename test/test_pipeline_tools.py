@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
-from viafoundry.pipelines import DEFAULT_PIPE_CONFIG, PipelineBuilder, Pipelines, parse_edge
+from viafoundry.pipelines import DEFAULT_PIPE_CONFIG, PipelineBuilder, Pipelines, parse_edge, parse_nodes
 
 from src.foundry_mcp import server
 
@@ -57,6 +57,33 @@ EDGES_1545 = [
 ]
 NAMES_1545 = {"g-0": "Xenium_Data_Analysis", "g-3": "Analysis_Results_RDS", "g-4": "HTML_Report",
               "g-5": "Xenium_Download_Dataset", "g-7": "samplesheet", "g-9": "metadatasheet"}
+
+# Saved node settings, on a pipeline shaped like one the editor saves.
+INPUT_SETTINGS = {"defVal": "abc", "dropDown": "a,b", "showSett": "", "inDescOpt": "<b>d</b>", "inLabelOpt": "Label"}
+OUTPUT_SETTINGS = {"pubWeb": "html", "pubWebApp": {"app": ["2"], "extension": "html", "launchRunCheck": "false",
+                   "launchRunId": "", "launchRunParam": None, "mountAppFile": "false"},
+                   "pubDmeta": {"filename": "f.tsv", "feature": "x"}}
+PROBE = {"pubWebApp": {"app": ["5"]}}   # the editor writes no settings on process or module nodes; the backend reads pubWebApp there
+MODULE_DETAILS = {"updateAllowed": True, "pipeline": {"main_pipeline_1777": {"id": 1777, "name": "Inner", "perms": 3, "pin": "false",
+    "nodes": json.dumps({"g-1": [1, 1, "3017", "check", {}], "g-2": [0, 0, "inPro", "label", {}], "g-3": [2, 2, "outPro", "rep", {}]}),
+    "edges": json.dumps({"edges": ["o-inPro-1-252-2_i-3017-0-252-1", "i-outPro-1-201-3_o-3017-0-201-1"]}),
+    "mainG": json.dumps({"mainG": [0, 0, 1]})}}}
+STORED_NODES_RAW = {"g-5": [10, 10, "inPro", "label", INPUT_SETTINGS], "g-2": [20, 20, "3017", "check", PROBE],
+                    "g-7": [30, 30, "p1777", "Inner module", PROBE], "g-9": [40, 40, "outPro", "report", OUTPUT_SETTINGS]}
+STORED_EDGES = ["o-inPro-1-252-5_i-3017-0-252-2", "i-outPro-1-201-9_o-3017-0-201-2"]
+
+
+def _stored(nodes=STORED_NODES_RAW, edges=STORED_EDGES):
+    """The details envelope for pipeline 1900 (perms 3, pin "false", the default pipe config)."""
+    return _pipeline_details(1900, "Stored settings", nodes, edges, script_pipe_config=DEFAULT_PIPE_CONFIG)
+
+
+def _settings_client(**kw):
+    """A fake client holding pipeline 1900 with saved settings; any default can be replaced."""
+    args = dict(details=_stored(), modules={1777: MODULE_DETAILS},
+                revisions={"total": 1, "data": [{"id": 1900}]}, created={"id": 1900})
+    args.update(kw)
+    return _client(**args)
 
 GRAPH_1777 = dict(
     processes=[{"key": "check", "process_id": 3017}],
@@ -381,6 +408,58 @@ class TestGetModules:
                         {"key": "g-4", "name": "unused", "x": 700, "y": 600}],
             "connections": [{"from": "g-2", "to": "g-1", "input": 0}, {"from": "g-1", "output": 0, "to": "g-3"}],
         }
+
+
+class TestGetSettings:
+    def test_each_graph_entry_carries_its_saved_settings(self):
+        graph = _run(server.get_pipeline, _settings_client(), pipeline_id=1900)["graph"]
+        assert graph["inputs"] == [{"key": "g-5", "name": "label", "x": 10, "y": 10, "settings": INPUT_SETTINGS}]
+        assert graph["processes"] == [{"key": "g-2", "name": "check", "x": 20, "y": 20, "process_id": 3017,
+                                       "settings": PROBE}]
+        assert graph["modules"] == [{"key": "g-7", "name": "Inner module", "x": 30, "y": 30, "pipeline_id": 1777,
+                                     "settings": PROBE}]
+        assert graph["outputs"] == [{"key": "g-9", "name": "report", "x": 40, "y": 40, "publish": "html",
+                                     "settings": OUTPUT_SETTINGS}]
+
+    def test_empty_settings_leave_the_graph_as_it_was(self):
+        out = _run(server.get_pipeline, _client(details=DETAILS_1777), pipeline_id=1777)
+        assert out["graph"] == {
+            "processes": [{"key": "g-1", "name": "gpu_smoke_check", "x": 354.6, "y": 389, "process_id": 3017}],
+            "modules": [],
+            "inputs": [{"key": "g-2", "name": "inputParam", "x": 82.3, "y": 453.7}],
+            "outputs": [{"key": "g-3", "name": "outputParam", "x": 768.0, "y": 453.7}],
+            "connections": [{"from": "g-2", "to": "g-1", "input": 0}, {"from": "g-1", "output": 0, "to": "g-3"}],
+        }
+
+    def test_null_settings_leave_no_settings_key(self):
+        nodes = {"g-5": [10, 10, "inPro", "label", None], "g-2": [20, 20, "3017", "check", None],
+                 "g-7": [30, 30, "p1777", "Inner module", None], "g-9": [40, 40, "outPro", "report", None]}
+        client = _settings_client(details=_stored(nodes=nodes))
+        graph = _run(server.get_pipeline, client, pipeline_id=1900)["graph"]
+        entries = graph["inputs"] + graph["processes"] + graph["modules"] + graph["outputs"]
+        assert len(entries) == 4
+        assert all("settings" not in entry for entry in entries)
+        assert "publish" not in graph["outputs"][0]
+
+    def test_the_nodes_field_keeps_the_stored_settings(self):
+        out = _run(server.get_pipeline, _settings_client(), pipeline_id=1900)
+        assert {key: node["nodeSettings"] for key, node in out["nodes"].items()} == {
+            "g-5": INPUT_SETTINGS, "g-2": PROBE, "g-7": PROBE, "g-9": OUTPUT_SETTINGS}
+        assert out["nodes"]["g-5"]["nodeSettings"] == INPUT_SETTINGS
+        assert out["nodes"]["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
+
+    def test_the_returned_settings_are_a_deep_copy(self):
+        nodes = parse_nodes(json.dumps(STORED_NODES_RAW))
+        graph = server._graph_arguments(nodes, STORED_EDGES)
+        output = graph["outputs"][0]
+        assert output["settings"]["pubWebApp"]["app"] == ["2"]
+        output["settings"]["pubWebApp"]["app"].append("9")
+        output["settings"]["pubDmeta"]["feature"] = "changed"
+        graph["inputs"][0]["settings"]["dropDown"] = "changed"
+        assert nodes["g-9"]["nodeSettings"]["pubWebApp"]["app"] == ["2"]
+        assert nodes["g-9"]["nodeSettings"]["pubDmeta"]["feature"] == "x"
+        assert nodes["g-5"]["nodeSettings"]["dropDown"] == "a,b"
+        assert nodes["g-9"]["nodeSettings"] == OUTPUT_SETTINGS
 
 
 def _pipeline_details(pipeline_id, name, nodes, edges, **fields):

@@ -16,6 +16,7 @@ Credentials are configured in mcp.json via headers:
 Run with: python -m foundry_mcp.server --port 8705
 """
 
+import copy
 import inspect
 import json
 import logging
@@ -9732,6 +9733,9 @@ def _graph_arguments(nodes, edges):
     for key, node in nodes.items():
         param = str(node.get("param"))
         spec = {"key": key, "name": node.get("nodeName"), "x": node.get("xCoordinate"), "y": node.get("yCoordinate")}
+        settings = node.get("nodeSettings")
+        if settings:
+            spec["settings"] = copy.deepcopy(settings)
         if param == INPUT_NODE:
             graph["inputs"].append(spec)
         elif param == OUTPUT_NODE:
