@@ -16,6 +16,8 @@ Credentials are configured in mcp.json via headers:
 Run with: python -m foundry_mcp.server --port 8705
 """
 
+import copy
+import inspect
 import json
 import logging
 import math
@@ -9595,6 +9597,34 @@ def _pipelines(via_client):
     return pipelines
 
 
+def _require_settings_sdk():
+    """Refuse an SDK that would drop node settings (or keys) when a pipeline is saved.
+
+    Checked by shape, not by version string: the pipelines module must expose
+    NODE_KEY, validate_node_settings and a callable PipelineBuilder.reserve_keys,
+    and every add method must accept `key` and `settings`.
+    """
+    refusal = ToolError(json.dumps({
+        "error": "This Foundry MCP server is running an SDK that would drop node settings on a save.",
+        "hint": "Upgrade viafoundry_sdk to 1.5.0 or later.",
+    }))
+    try:
+        import viafoundry.pipelines as sdk
+    except ImportError:
+        raise refusal from None
+    builder = getattr(sdk, "PipelineBuilder", None)
+    if not (hasattr(sdk, "NODE_KEY") and hasattr(sdk, "validate_node_settings")
+            and builder is not None and callable(getattr(builder, "reserve_keys", None))):
+        raise refusal
+    for method in ("add_process", "add_module", "add_input", "add_output"):
+        try:
+            parameters = inspect.signature(getattr(builder, method)).parameters
+        except (AttributeError, TypeError, ValueError):
+            raise refusal from None
+        if "key" not in parameters or "settings" not in parameters:
+            raise refusal
+
+
 def _process_reader(via_client):
     """get_process for PipelineBuilder: GET /api/v1/process/{id}, refusing a non-process."""
     def get_process(process_id):
@@ -9703,6 +9733,9 @@ def _graph_arguments(nodes, edges):
     for key, node in nodes.items():
         param = str(node.get("param"))
         spec = {"key": key, "name": node.get("nodeName"), "x": node.get("xCoordinate"), "y": node.get("yCoordinate")}
+        settings = node.get("nodeSettings")
+        if settings:
+            spec["settings"] = copy.deepcopy(settings)
         if param == INPUT_NODE:
             graph["inputs"].append(spec)
         elif param == OUTPUT_NODE:
@@ -9733,18 +9766,176 @@ def _whole_number(value):
     return value
 
 
+def _page_key(key):
+    """The canonical key for the number the run page reads from a saved key, or None.
+
+    The run page reads parseInt(key.split("-")[1]). Zeros are stripped instead of
+    calling int(), which can fail on very long numbers.
+    """
+    from viafoundry.pipelines import NODE_KEY
+
+    match = re.match(r"[^-]*-([0-9]+)", key)
+    page_key = f"g-{match.group(1).lstrip('0') or '0'}" if match else ""
+    return page_key if NODE_KEY.fullmatch(page_key) else None
+
+
+def _resolve_settings(spec, kind, param, stored_nodes):
+    """The settings object to save for one graph entry, and the sorted names it kept from the saved node.
+
+    An explicit `settings` replaces the whole object, and None means {}. Without it a
+    saved node with the same key and the same param keeps its saved settings, else the
+    node starts empty. On an output a truthy `publish` is the pubWeb setting. Raises
+    PipelineGraphError, naming the node by the caller's key. Changes none of its arguments.
+    """
+    from viafoundry.pipelines import NODE_KEY, PipelineGraphError, validate_node_settings
+
+    node = repr(spec["key"])
+    publish = spec.get("publish") if kind == "output" else None
+    if "settings" in spec:
+        given = {} if spec["settings"] is None else spec["settings"]
+        validate_node_settings(given, node)
+        settings = copy.deepcopy(given)
+        if publish:
+            if "pubWeb" in settings and settings["pubWeb"] != publish:
+                raise PipelineGraphError(
+                    f"{node}: publish and settings pubWeb differ ({publish!r} and {settings['pubWeb']!r}).")
+            settings["pubWeb"] = publish
+            validate_node_settings(settings, node)
+        return settings, []
+    key = spec["key"]
+    if param is not None and NODE_KEY.fullmatch(key) and key in stored_nodes \
+            and str(stored_nodes[key].get("param")) == param:
+        stored = stored_nodes[key].get("nodeSettings") or {}
+        try:
+            validate_node_settings(stored, node)
+        except PipelineGraphError as e:
+            raise PipelineGraphError(
+                f"{e} These are the node's saved settings. Send corrected settings for it, or {{}} to clear them."
+            ) from None
+        settings = copy.deepcopy(stored)
+        if publish:
+            settings["pubWeb"] = publish
+        validate_node_settings(settings, node)
+        return settings, sorted(name for name in stored if settings[name] == stored[name])
+    settings = {"pubWeb": publish} if publish else {}
+    validate_node_settings(settings, node)
+    return settings, []
+
+
+def _edge_identity(edge):
+    """What an edge connects. Process and module ends must match in full; pipeline input
+    and output ends only need the same node."""
+    from viafoundry.pipelines import INPUT_NODE, OUTPUT_NODE, parse_edge
+
+    return tuple(
+        (end["node"], end["param"]) if end["param"] in (INPUT_NODE, OUTPUT_NODE) else tuple(end.values())
+        for end in parse_edge(edge)
+    )
+
+
+def _input_end(edge):
+    """The pipeline input half of an edge string, or None."""
+    from viafoundry.pipelines import INPUT_NODE
+
+    return next((half for half in edge.split("_") if half.split("-")[1] == INPUT_NODE), None)
+
+
+def _input_connection(edge):
+    """What an edge from a pipeline input connects, whatever its parameter ids: the input
+    node, the target node, the kind of target end, its slot and, on a process end, the
+    process id. None for any other edge, including one with an input node at both ends."""
+    from viafoundry.pipelines import INPUT_NODE, parse_edge
+
+    source, target = parse_edge(edge)
+    if source["param"] != INPUT_NODE or target["param"] == INPUT_NODE:
+        return None
+    process = target["param"] if target["side"] == "i" else None
+    return source["node"], target["node"], target["side"], target["slot"], process
+
+
+def _reuse_stored_edges(nodes, edges, stored_nodes, stored_edges):
+    """The edges to save: each rebuilt edge that is an unchanged stored one is replaced by
+    its stored text. An edge is unchanged when it connects the same ends and every node on
+    it is still the same kind (same key and param) as the saved node.
+
+    Server code numbers a module's input ports by the distinct text of the pipeline input
+    ends, so a rebuilt edge from a pipeline input only changes that half of its text:
+
+    - A rebuilt connection's own saved edge is the first stored edge from the same input
+      node to the same target node, on the same kind of end and slot (and, on a process
+      end, the same process id), with both nodes still the same kind. Parameter ids may
+      differ. Anything else makes the connection new.
+    - An input's saved ends are the input ends of its reused edges and of the own saved
+      edges of its rebuilt ones, in the order of the connections.
+    - With two or more different saved ends, a rebuilt edge takes the input end of its own
+      saved edge. A new connection takes the input's first reused end, or its first saved
+      end when no edge was reused.
+    - Otherwise a rebuilt edge takes the input's first reused end, or keeps its own text.
+    """
+    from viafoundry.pipelines import parse_edge
+
+    def same_kind(key):
+        return key in stored_nodes and str(stored_nodes[key].get("param")) == nodes[key]["param"]
+
+    saved, own = {}, {}
+    for edge in stored_edges:
+        try:
+            identity, connection = _edge_identity(edge), _input_connection(edge)
+        except (ValueError, AttributeError, IndexError):   # a stored edge that cannot be parsed is never reused
+            continue
+        saved.setdefault(identity, edge)
+        if connection is not None:
+            own.setdefault(connection, edge)
+    matched, saved_ends, reused_ends = [], {}, {}
+    for edge in edges:
+        reused = previous = None
+        if all(same_kind(end["node"]) for end in parse_edge(edge)):
+            reused = saved.get(_edge_identity(edge))
+            connection = _input_connection(edge)
+            previous = reused or (own.get(connection) if connection is not None else None)
+        own_end = _input_end(previous) if previous else None
+        if own_end:
+            source = parse_edge(edge)[0]["node"]
+            saved_ends.setdefault(source, []).append(own_end)
+            if reused:
+                reused_ends.setdefault(source, own_end)
+        matched.append((edge, reused, own_end))
+    result = []
+    for edge, reused, own_end in matched:
+        built_end = _input_end(edge)
+        if reused or not built_end:
+            result.append(reused or edge)
+            continue
+        source = parse_edge(edge)[0]["node"]
+        ends = saved_ends.get(source, [])
+        end = reused_ends.get(source, built_end)
+        if len(set(ends)) > 1:   # each saved end is a module port, so each connection keeps its own
+            end = own_end or reused_ends.get(source, ends[0])
+        result.append(edge.replace(built_end, end, 1))
+    return result
+
+
 def _build_pipeline(via_client, processes, connections, inputs, outputs, modules=None,
-                    pipeline_id=None, revision_ids=None):
+                    pipeline_id=None, revision_ids=None, stored_nodes=None, stored_edges=None, kept=None):
     """Assemble and type check a graph. Returns (builder, {g-N: caller's key}).
 
     pipeline_id and revision_ids name the pipeline being saved, so a module that
     holds it is refused.
+
+    stored_nodes and stored_edges are the saved graph of that pipeline (an update).
+    A key that is g-N is an explicit node key. A node with the same key and kind as a
+    saved node keeps its saved settings when the entry has no `settings`, and an
+    unchanged saved edge keeps its saved text. Other keys are labels, numbered above
+    every explicit and saved key. Settings are checked before any process or module is
+    read. When `kept` is a list, each node that kept a saved setting adds
+    {"key", "name", "kind", "settings"} to it, in build order.
     """
-    from viafoundry.pipelines import PipelineGraphError
+    from viafoundry.pipelines import NODE_KEY, PipelineGraphError
 
     _pipelines(via_client)
     builder = _builder(via_client, pipeline_id=pipeline_id, revision_ids=revision_ids)
     keys, labels = {}, {}
+    stored = stored_nodes or {}
 
     def refuse(detail):
         raise ToolError(json.dumps({
@@ -9761,37 +9952,85 @@ def _build_pipeline(via_client, processes, connections, inputs, outputs, modules
             refuse(f"The key {spec['key']!r} is used twice.")
         node = make(spec)
         keys[spec["key"]], labels[node] = node, spec["key"]
+        names = resolved[(kind, spec["key"])][1]
+        if kept is not None and names:
+            kept.append({"key": spec["key"], "name": builder.nodes[node]["nodeName"], "kind": kind, "settings": names})
 
     def node(key):
         if key not in keys:
             refuse(f"A connection names {key!r}, which is not the key of any process, module, input or output.")
         return keys[key]
 
+    def node_key(spec):
+        return spec["key"] if NODE_KEY.fullmatch(spec["key"]) else None
+
+    def settings_of(kind, spec):
+        return resolved[(kind, spec["key"])][0]
+
     if not processes and not modules:
         refuse("A pipeline needs at least one process or module.")
+
+    # First pass: refuse unusable keys and settings before any process or module is read.
+    resolved, explicit = {}, []
+    for kind, specs in (("process", processes), ("module", modules), ("input", inputs), ("output", outputs)):
+        for spec in specs or []:
+            if not isinstance(spec, dict) or not isinstance(spec.get("key"), str) or not spec["key"]:
+                continue
+            key = spec["key"]
+            if key in stored and not NODE_KEY.fullmatch(key):
+                refuse(f"The saved node key {key!r} cannot be reused: it is not g-N, where N is a whole number of up "
+                       "to nine digits without leading zeros. To save this node as a new one, give it a new label "
+                       "here and in its connections, and include any settings it should have. get_pipeline can name "
+                       "this node differently in connections, for example 'g-legacy' for 'legacy'.")
+            if NODE_KEY.fullmatch(key):
+                explicit.append(key)
+            if kind == "process":
+                number = _whole_number(spec.get("process_id"))
+                param = None if number is None else str(number)
+            elif kind == "module":
+                number = _whole_number(spec.get("pipeline_id"))
+                param = None if number is None else f"p{number}"
+            else:
+                param = "inPro" if kind == "input" else "outPro"
+            try:
+                resolved[(kind, key)] = _resolve_settings(spec, kind, param, stored)
+            except PipelineGraphError as e:
+                refuse(str(e))
+    builder.reserve_keys(explicit + [k for k in (_page_key(saved) for saved in stored) if k is not None])
+
     try:
         for spec in processes or []:
             given = spec.get("process_id") if isinstance(spec, dict) else None
             process_id = _whole_number(given)
             if process_id is None:
                 refuse(f"Every process needs a \"process_id\", a positive whole number; got {given!r}.")
-            add("process", spec, lambda s: builder.add_process(process_id, s.get("x"), s.get("y"), s.get("name")))
+            add("process", spec, lambda s: builder.add_process(
+                process_id, s.get("x"), s.get("y"), s.get("name"),
+                key=node_key(s), settings=settings_of("process", s)))
         for spec in modules or []:
             given = spec.get("pipeline_id") if isinstance(spec, dict) else None
             module_id = _whole_number(given)
             if module_id is None:
                 refuse(f"Every module needs a \"pipeline_id\", a positive whole number; got {given!r}.")
-            add("module", spec, lambda s: builder.add_module(module_id, s.get("x"), s.get("y"), s.get("name")))
+            add("module", spec, lambda s: builder.add_module(
+                module_id, s.get("x"), s.get("y"), s.get("name"),
+                key=node_key(s), settings=settings_of("module", s)))
         for spec in inputs or []:
-            add("input", spec, lambda s: builder.add_input(s.get("name") or s["key"], s.get("x"), s.get("y")))
+            add("input", spec, lambda s: builder.add_input(
+                s.get("name") or s["key"], s.get("x"), s.get("y"),
+                key=node_key(s), settings=settings_of("input", s)))
         for spec in outputs or []:
-            add("output", spec, lambda s: builder.add_output(s.get("name") or s["key"], s.get("publish"), s.get("x"), s.get("y")))
+            add("output", spec, lambda s: builder.add_output(
+                s.get("name") or s["key"], None, s.get("x"), s.get("y"),
+                key=node_key(s), settings=settings_of("output", s)))
         for spec in connections or []:
             if not isinstance(spec, dict):
                 refuse("Every connection is a dict with \"from\" and \"to\".")
             builder.connect(node(spec.get("from")), node(spec.get("to")), output=spec.get("output"), input=spec.get("input"))
     except PipelineGraphError as e:
         refuse(_NODE_KEY.sub(lambda m: repr(labels.get(m.group(0), m.group(0))), str(e)))
+    if stored_edges is not None:
+        builder.edges = _reuse_stored_edges(builder.nodes, builder.edges, stored, stored_edges)
     return builder, labels
 
 
@@ -9804,18 +10043,36 @@ def _with_doc(text):
 
 
 _PIPELINE_GRAPH_HELP = """
-    processes: list of {"key", "process_id", "name"?, "x"?, "y"?}. `key` is any
-      label you choose; connections refer to nodes by it.
-    modules: list of {"key", "pipeline_id", "name"?, "x"?, "y"?}, other
-      pipelines used as nodes. `name` defaults to the module pipeline's name.
-      get_pipeline_ports(pipeline_id) lists a module's inputs and outputs. A
-      module may not hold the pipeline being saved, and modules nest at most
-      five deep.
-    inputs: list of {"key", "name"?, "x"?, "y"?}, the pipeline inputs. `name`
-      is the field label on the run page (defaults to the key).
-    outputs: list of {"key", "name"?, "publish"?, "x"?, "y"?}, the pipeline
-      outputs. `publish` (html, rdata, ...) shows the output as a report of
-      that type.
+    processes: list of {"key", "process_id", "name"?, "settings"?, "x"?, "y"?}.
+      Connections refer to nodes by `key`. A `key` that is `g-` plus a whole
+      number of up to nine digits without leading zeros (g-5) becomes the
+      node's key; any other string is a label and gets a fresh number, but an
+      update refuses a saved key that is not of the `g-N` form.
+    modules: list of {"key", "pipeline_id", "name"?, "settings"?, "x"?, "y"?},
+      other pipelines used as nodes. `name` defaults to the module pipeline's
+      name. get_pipeline_ports(pipeline_id) lists a module's inputs and
+      outputs. A module may not hold the pipeline being saved, and modules
+      nest at most five deep.
+    inputs: list of {"key", "name"?, "settings"?, "x"?, "y"?}, the pipeline
+      inputs. `name` is the field label on the run page (defaults to the key).
+    outputs: list of {"key", "name"?, "publish"?, "settings"?, "x"?, "y"?}, the
+      pipeline outputs. `publish` (html, rdata, ...) shows the output as a
+      report of that type.
+    settings: `settings` on an entry of any kind is the node's settings
+      object. `defVal`, `dropDown`, `showSett`, `inDescOpt`, `inLabelOpt` and
+      `pubWeb` are strings ("" is allowed, null is not). `pubDmeta` is an
+      object. `pubWebApp` is an object with a required `app`, a list of
+      non-empty strings that may be empty. In `pubWebApp`, `launchRunParam` is
+      a non-empty string or null, and `extension`, `launchRunCheck`,
+      `launchRunId` and `mountAppFile` are strings. Unknown names are refused.
+      `{}` or null means no settings. On an output, `publish` is shorthand for
+      `settings.pubWeb`. A missing, empty or null `publish` means not given. A
+      truthy `publish` that is not a string is refused, and so is a given one
+      that differs from a `pubWeb` in `settings`. A given `publish` when
+      `settings` has no `pubWeb` sets it and is not refused. When there is no
+      saved node to keep them from (always in `create_pipeline` and the
+      preview, and for a new label in an update), entries without `settings`
+      start with none (plus `publish` on an output).
     connections: list of {"from", "to", "output"?, "input"?}. Edges run from a
       process, module or pipeline input to a process, module or pipeline
       output. `output` and `input` pick a process's port by 0-based slot,
@@ -9846,7 +10103,14 @@ def get_pipeline(pipeline_id: int) -> str:
     `graph` is the same graph as the processes, modules, inputs, outputs and
     connections arguments that update_pipeline and create_pipeline take, keyed
     by node key (g-N) with every port picked by slot. Change it and pass it
-    back to save an edited graph.
+    back to save an edited graph. An entry carries its saved `settings` when
+    it has any. An output also carries `publish` when its report type
+    (`pubWeb`) is set. The graph shows both `publish` and `settings.pubWeb`,
+    so to change an output's report type change both, or remove `publish` and
+    edit `settings`. Removing or emptying only `publish` changes nothing. To
+    clear it, remove `publish`, remove `pubWeb` from `settings`, and still
+    send `settings`, as `{}` if nothing is left. update_pipeline has the rest
+    of the rules.
     """
     try:
         via_client = get_client()
@@ -9922,6 +10186,11 @@ _CREATE_PIPELINE_CONFIG_DOC = """
     out, and `unconnected_inputs` (process inputs nothing feeds, which a run
     cannot fill unless they are optional). A refused connection raises an error
     naming the node by your key.
+
+    The preview does not read the saved pipeline: it cannot show which settings
+    or edge text an update will keep, its numbers for new labels can differ,
+    and an update can refuse a graph the preview accepts (a saved key that
+    cannot be reused, or invalid kept settings).
 """ + _PIPELINE_GRAPH_HELP + """
     Example (ids are placeholders): processes=[{"key": "check", "process_id": 3017}],
       inputs=[{"key": "label", "name": "inputParam"}],
@@ -9933,8 +10202,8 @@ _CREATE_PIPELINE_CONFIG_DOC = """
       outputs, connections=[{"from": "label", "to": "smoke", "input": "inputParam"},
       {"from": "smoke", "to": "report", "output": "outputParam"}]
 
-    Show the user `connections` and `unconnected_inputs`, then call
-    create_pipeline with the same arguments and confirm_create=true.
+    Show the user `connections`, `unconnected_inputs` and any node settings,
+    then call create_pipeline with the same arguments and confirm_create=true.
 """
 
 
@@ -9951,6 +10220,7 @@ def create_pipeline_config(
     description: str = "",
     modules: list = None,
 ) -> str:
+    _require_settings_sdk()
     builder, labels = _build_pipeline(get_client(), processes, connections, inputs, outputs, modules)
     described, unconnected = _describe_connections(builder, labels)
     return json.dumps({
@@ -9963,7 +10233,7 @@ def create_pipeline_config(
         "connections": described,
         "unconnected_inputs": unconnected,
         "next_steps": [
-            "Show the user the connections and unconnected inputs.",
+            "Show the user the connections, the unconnected inputs and any node settings.",
             "create_pipeline(...) with the same arguments and confirm_create=true after the user agrees.",
         ],
     }, indent=2)
@@ -9974,9 +10244,10 @@ _CREATE_PIPELINE_DOC = """
 
     WARNING: This creates a pipeline on the Foundry Connect server. Call
     create_pipeline_config with the same arguments first, show the user its
-    connections, and set `confirm_create` to true only after they agree. The
-    graph is rebuilt and type checked from these arguments, never taken from a
-    preview. It always creates a new pipeline and never saves over one.
+    connections and any node settings, and set `confirm_create` to true only
+    after they agree. The graph is rebuilt and type checked from these
+    arguments, never taken from a preview. It always creates a new pipeline
+    and never saves over one.
 """ + _PIPELINE_GRAPH_HELP + """
     `script_pipe_header` is the pipeline header: Groovy placed before the
     workflow, such as params defaults and includes. When copying a pipeline,
@@ -10002,6 +10273,7 @@ def create_pipeline(
     modules: list = None,
     script_pipe_header: str = None,
 ) -> str:
+    _require_settings_sdk()
     if confirm_create is not True:
         raise ToolError(json.dumps({
             "error": "confirm_create must be true. Show the user the create_pipeline_config "
@@ -10082,7 +10354,9 @@ _UPDATE_PIPELINE_DOC = """
     WARNING: This overwrites the pipeline on the Foundry Connect server in
     place: same id, same revision, and runs already made from it see the new
     graph. Call get_pipeline(pipeline_id) and create_pipeline_config with the
-    new graph first, show the user the old and new connections, and set
+    new graph first, show the user the old and new connections and every node
+    setting that will be added, changed or cleared (including settings lost
+    because a node is removed, uses a label or changes kind), and set
     `confirm_update` to true only after they agree.
 
     Refuses a pipeline that is public or shared with a group, pinned, or that
@@ -10091,14 +10365,58 @@ _UPDATE_PIPELINE_DOC = """
     holds, this pipeline or any revision of it.
 
     The graph replaces the old one entirely: pass every process, module,
-    input, output and connection the pipeline should have. get_pipeline's
-    `graph` holds the current graph in exactly these arguments; edit it and
-    pass it back. `name`, `summary`, `description` and `script_pipe_header`
-    (the pipeline header, Groovy placed before the workflow) change only when
-    given; every other field, the saved header included, is kept.
+    input, output and connection the pipeline should have. The exceptions are
+    the node settings and saved edge text that are kept, as described below.
+    get_pipeline's `graph` holds the current graph in exactly these arguments;
+    edit it and pass it back. `name`, `summary`, `description` and
+    `script_pipe_header` (the pipeline header, Groovy placed before the
+    workflow) change only when given; every other field, the saved header
+    included, is kept.
+
+    Keys. For a node that is already saved, use its `g-N` key from
+    get_pipeline. A label always makes a new node with a new number, even if
+    the node looks the same or the label is the one used to create the
+    pipeline. It keeps no saved settings or edge text, and saved options of
+    existing runs may no longer apply to it. A `g-N` key that matches no saved
+    node makes a new node with that number and no kept settings. Use a label
+    for an unrelated node: a `g-N` number that a node has or had can pick up
+    the saved options of runs made from this pipeline, and if a saved node has
+    that key now, the new node also gets its settings when the kind matches
+    and `settings` is left out. A saved key that cannot be reused (it is not
+    `g-N` as described below) is refused. Use a new label in the entry and in
+    its connections (get_pipeline can name `legacy` as `g-legacy` there), and
+    include any settings the node should have.
+
+    Settings. An entry without `settings` keeps the saved settings of the node
+    with that key and kind (same process id, module pipeline id, or input or
+    output). `{}` or null clears them, and an object replaces every setting
+    and does not merge. On an output without `settings`, a given `publish`
+    replaces the kept `pubWeb` and every other kept setting stays.
+    `get_pipeline` shows both `publish` and `settings.pubWeb`, so change both,
+    or remove `publish` and edit `settings`. A missing, empty or null
+    `publish` means not given, so it changes nothing: removing or emptying
+    only `publish` does not clear the report type. If `publish` is given and
+    `settings` has a different `pubWeb`, the save is refused. If only `pubWeb`
+    is removed from `settings`, a given `publish` puts it back. To clear it,
+    remove `publish`, remove `pubWeb` from `settings`, and still send
+    `settings`, as `{}` if nothing is left.
+
+    Edges: an unchanged connection between the same saved nodes (same keys and
+    kinds) keeps its saved edge text, unless a process or module port has
+    changed.
+
+    Check the graph with create_pipeline_config first. The preview does not
+    read the saved pipeline: it cannot show which settings or edge text an
+    update will keep, its numbers for new labels can differ, and an update can
+    refuse a graph the preview accepts (a saved key that cannot be reused, or
+    invalid kept settings).
 """ + _PIPELINE_GRAPH_HELP + """
-    Returns the saved edges, the connections spelled out, and
-    `previous_edges`, the graph before the save.
+    Returns the saved edges, the connections spelled out, `previous_edges`
+    (the edges before the save) and `kept_settings`. `kept_settings` lists, as
+    `key`, `name`, `kind` and `settings` (the setting names), only nodes whose
+    `settings` were left out, and only settings whose saved value did not
+    change; it is [] when nothing was kept. The save has already happened:
+    check that each listed node is the one you meant.
 """
 
 
@@ -10149,10 +10467,11 @@ def update_pipeline(
     modules: list = None,
     script_pipe_header: str = None,
 ) -> str:
+    _require_settings_sdk()
     if confirm_update is not True:
         raise ToolError(json.dumps({
             "error": "confirm_update must be true. Show the user the current and new "
-                     "connections, and save only after they agree."
+                     "connections and any settings that change, and save only after they agree."
         }))
     via_client = get_client()
     pipelines = _pipelines(via_client)
@@ -10169,8 +10488,10 @@ def update_pipeline(
     _refuse_shared_pipeline(current, pipeline_id)
     revision_ids = _revision_ids(via_client, pipeline_id) if modules else None
 
+    kept = []
     builder, labels = _build_pipeline(via_client, processes, connections, inputs, outputs, modules,
-                                      pipeline_id=pipeline_id, revision_ids=revision_ids)
+                                      pipeline_id=pipeline_id, revision_ids=revision_ids,
+                                      stored_nodes=current["nodes"], stored_edges=current["edges"], kept=kept)
     changes = {"nodes": builder.nodes, "edges": builder.edges}
     changes.update(remove_none({"name": name, "summary": summary, "description": description,
                                 "scriptPipeHeader": script_pipe_header}))
@@ -10187,6 +10508,7 @@ def update_pipeline(
         "connections": described,
         "unconnected_inputs": unconnected,
         "previous_edges": current["edges"],
+        "kept_settings": kept,
         "next_steps": [f"get_pipeline({pipeline_id}) to check the saved graph."],
     }, indent=2)
 

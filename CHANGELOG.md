@@ -3,6 +3,15 @@
 ## [Unreleased]
 
 ### Added
+- **Node settings on pipelines**: `get_pipeline`'s `graph` now carries each
+  node's `settings`, and `create_pipeline_config`, `create_pipeline` and
+  `update_pipeline` accept `settings` on entries of every kind (`defVal`,
+  `dropDown`, `showSett`, `inDescOpt`, `inLabelOpt`, `pubWeb`, `pubDmeta` and
+  `pubWebApp`), checked before anything is saved. `update_pipeline` returns
+  `kept_settings`, the nodes whose saved settings were kept because the entry
+  sent no `settings`, with the setting names kept, so the caller can check that
+  each is the node they meant. On an output, `publish` is shorthand for
+  `settings.pubWeb`. Needs `viafoundry_sdk` 1.5.0.
 - **Export a pipeline as WDL**: `export_pipeline_wdl(pipeline_id)` returns a
   pipeline as a WDL package that runs with miniwdl outside Foundry Connect: the
   files, the inputs you must supply, and one record per task written as a
@@ -417,6 +426,19 @@
     intermediate files and sets how many hours after the run ends it happens.
 
 ### Fixed
+- `update_pipeline` no longer drops node settings. A caller who sends
+  `get_pipeline`'s keys without `settings` now keeps the saved settings of each
+  node with the same key and kind, instead of losing them. A `g-N` key is now
+  used as the node's key in `create_pipeline_config`, `create_pipeline` and
+  `update_pipeline`, and unchanged connections keep their saved edge text. An
+  update refuses a saved key that cannot be reused, with a message that says to
+  use a new label. Needs `viafoundry_sdk` 1.5.0.
+- `update_pipeline` now gives labelled nodes new numbers on every update,
+  where it used to number them from g-1 each time. This includes resending the
+  labels used to create the pipeline. Saved options of existing runs may no
+  longer apply, so use the keys from `get_pipeline` for saved nodes. Removing
+  or emptying only `publish` on an output from `get_pipeline` no longer clears
+  the report type. To clear it, also remove `pubWeb` and still send `settings`.
 - Per process form defaults now match the Run page: a field's `defVal` wins
   over `defaultVal`, and when a form lists a field twice the first one wins.
   `create_run`'s default process forms, `diff_run_defaults` and `plan_run`'s
