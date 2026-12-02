@@ -6575,6 +6575,34 @@ _RECIPES = [
         ],
     },
     {
+        "id": "open_a_notebook",
+        "name": "Open my notebook on the cluster",
+        "when": "The user says 'open my notebook', 'open a jupyter notebook' or "
+                "asks for a marimo, jupyter or shiny app on the cluster.",
+        "steps": [
+            "notebook_open(app='marimo') (or 'jupyter', 'shiny'): the whole "
+            "open flow in one call. It reuses your running notebook when there "
+            "is one (no confirmation needed) and only launches when there is "
+            "none. A new launch uses cluster time, so confirm the run "
+            "environment, cpus, memory and minutes with the user first; "
+            "notebook_open(reuse_only=true) looks without ever launching.",
+            "Sizes: leave cpus, memory_mb and wall_minutes out for the defaults "
+            "(1 CPU, 4096 MB, 60 minutes), or pass them within the run "
+            "environment's limits. With several run environments the answer is "
+            "needs_choice: ask which one.",
+            "If the state is starting, call notebook_open again. It reuses the "
+            "launch; never launch a second one.",
+            "Give the user the open_link from the answer, exactly as it is, and "
+            "no other address. It is a Foundry Connect page link with no login "
+            "in it.",
+            "To work in a marimo notebook use app_execute (launch_id can be left "
+            "out). Jupyter and shiny open through open_link only: running code "
+            "in them is not supported yet.",
+            "hpc_app_stop(launch_id) frees the cluster time when the user is "
+            "done; confirm first, because unsaved work is lost.",
+        ],
+    },
+    {
         "id": "chain_workspace_steps",
         "name": "Run a chain of steps without keeping a session open",
         "when": "The user wants several commands run one after another in a "
@@ -6605,6 +6633,7 @@ _RECIPES = [
 ]
 
 _RECIPE_TOPICS = {
+    "open_a_notebook": ("notebook", "marimo", "jupyter", "shiny"),
     "chain_workspace_steps": ("chain", "workspace", "several steps", "unattended",
                               "overnight", "close the laptop", "session open"),
     "start_an_analysis": ("start", "new", "begin", "analys", "launch", "run a",
@@ -6647,7 +6676,7 @@ def get_started(topic: str = "") -> str:
 
     Args:
         topic: Optional. Narrow to one journey, e.g. "start", "failed",
-            "results", "chain". An unrecognised topic returns all of them.
+            "results", "chain", "notebooks". An unrecognised topic returns all of them.
     """
     try:
         matched = None
@@ -8699,11 +8728,65 @@ def hpc_app_launch(
     )
 
 
+def _hpc_caller() -> str:
+    hostname, auth = get_credentials()
+    return _hpc_apps.caller_key(hostname, auth)
+
+
+@mcp.tool()
+def notebook_open(
+    app: str = "marimo",
+    cpus: int = 0,
+    memory_mb: int = 0,
+    wall_minutes: int = 0,
+    run_environment_id: int = 0,
+    data_roots: list = [],
+    reuse_only: bool = False,
+) -> str:
+    """
+    Open the person's notebook on the cluster: "open my notebook", "open a
+    jupyter notebook". Use this instead of hpc_app_list, hpc_app_launch and
+    hpc_app_status when the person only asks for a notebook. app is marimo
+    (the default), jupyter or shiny. rstudio, dash and generic are not
+    available on the cluster yet: the answer says so and nothing launches.
+
+    It first looks for a running (or starting) launch of that app that is
+    yours and REUSES it: reusing costs nothing and needs no confirmation. Only
+    when there is none does it launch one, through the same path as
+    hpc_app_launch. A NEW launch consumes cluster time, so before calling
+    without a running notebook confirm the run environment, the data roots and
+    the CPUs, memory and minutes with the person. To look without ever
+    launching, pass reuse_only=true: the answer is state none when nothing is
+    running. cpus, memory_mb and wall_minutes at 0 use the same defaults as
+    hpc_app_launch (1 CPU, 4096 MB, 60 minutes); keep them within the run
+    environment's limits (see hpc_app_launch). With several run environments
+    and no run_environment_id the answer is needs_choice with the list: ask the
+    person, then call again.
+
+    The call waits up to about 50 seconds for the launch to run. The answer is
+    one block: launch_id, app, state, reused, run_environment_id and
+    run_environment (its name), cpus, memory_mb, wall_minutes, ends_at when
+    known, open_link, can_run_code (true for marimo only) and next_step. State
+    starting means call notebook_open again, which reuses the launch: never
+    launch a second one. open_link is a Foundry Connect page link without any
+    login in it: give the person exactly that, and never print any other
+    address. app_execute then works in this notebook with launch_id left out.
+
+    A 403 with reason execution_not_granted means the user must reconnect
+    Foundry Connect and tick "Run code in my cluster notebooks".
+    """
+    return _hpc_apps.notebook_open(
+        _hpc_call, _web_base_url(), _hpc_caller(), app, cpus, memory_mb, wall_minutes,
+        run_environment_id, data_roots, reuse_only,
+    )
+
+
 @mcp.tool()
 def hpc_app_list() -> str:
     """
     List your cluster app launches, newest first, with each one's state
-    (requested, queued, starting, running, stopping, ended) and mounts.
+    (requested, queued, starting, running, stopping, ended), app_kind, run
+    environment name and mounts. To just open a notebook use notebook_open.
 
     A 403 with reason execution_not_granted means the user must reconnect
     Foundry Connect and tick "Run code in my cluster notebooks".
@@ -8738,8 +8821,8 @@ def hpc_app_stop(launch_id: str) -> str:
 
 @mcp.tool()
 def app_execute(
-    launch_id: str,
-    op: str,
+    launch_id: str = "",
+    op: str = "cells",
     op_id: str = "",
     notebook: str = "notebook.py",
     code: str = "",
@@ -8752,10 +8835,18 @@ def app_execute(
 ):
     """
     Read, create, edit and run cells in the person's RUNNING cluster notebook
-    (marimo), while they watch. The launch must be running (see hpc_app_status).
-    Every call is recorded. Needs the "Run code in my cluster notebooks" permission and, on the server,
-    each app on its own web origin: a 409 app_origin_not_isolated means the
-    administrator has to enable that, and nothing ran.
+    (marimo), while they watch. The launch must be running (see notebook_open
+    and hpc_app_status). Every call is recorded. Needs the "Run code in my
+    cluster notebooks" permission. The server administrator can allow running
+    code either with one origin per launch OR by allowing the shared origin: a
+    409 app_origin_not_isolated means neither is turned on, and nothing ran.
+
+    launch_id can be left out: the notebook that notebook_open last answered
+    with is used while it still runs, else your single running marimo
+    notebook. With several (or none) the answer is needs_choice with the
+    candidates: ask the person, then call again with launch_id. Running code is
+    not supported for jupyter or shiny yet: the answer says so and gives the
+    open_link to open it.
 
     op is one of:
     - cells: read every cell with its id, code, codeSha256 and output. Do this first.
@@ -8790,6 +8881,9 @@ def app_execute(
     After a run the cell's output is in the answer. Images come back as image
     content. Output per call is limited, and truncated says when some was cut.
     """
+    launch_id, answer = _hpc_apps.resolve_launch_id(_hpc_call, _web_base_url(), _hpc_caller(), launch_id)
+    if answer is not None:
+        return answer
     return _hpc_apps.execute(
         _hpc_call, launch_id, op, op_id, notebook, code, cell_id, expected_code_sha256, after, run,
         timeout_seconds, wait_seconds,
@@ -8797,14 +8891,20 @@ def app_execute(
 
 
 @mcp.tool()
-def app_operation_status(launch_id: str, op_id: str, wait_seconds: int = 25):
+def app_operation_status(launch_id: str = "", op_id: str = "", wait_seconds: int = 25):
     """
     Wait up to wait_seconds (0 to 50) for an app_execute operation and return
     its result, using the op_id app_execute returned. State running means it is
     still going: call this again. outcome_unknown means do not rerun it: read
     cells with app_execute and ask the person. Output is kept for 10 minutes
     after the end; after that read the notebook with op=cells instead.
+
+    launch_id can be left out, resolved as app_execute does (needs_choice when
+    there are several running notebooks or none).
     """
+    launch_id, answer = _hpc_apps.resolve_launch_id(_hpc_call, _web_base_url(), _hpc_caller(), launch_id)
+    if answer is not None:
+        return answer
     return _hpc_apps.operation_status(_hpc_call, launch_id, op_id, wait_seconds)
 
 
