@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+- **`notebook_open` and `hpc_app_launch` use the app's own size**: a size left
+  at 0 (omitted) is no longer filled with 1 CPU, 4096 MB and 60 minutes. It is
+  left out of the launch request, so the server uses the app's declared size,
+  else its kind default. An app that declares 2 CPUs or more memory can now be
+  launched without passing sizes. The `needs_confirmation` answer and its CPU
+  hours estimate show the size that would be used. A size you pass is still
+  validated and sent unchanged. `hpc_app_launch` now treats 0 as omitted too.
+
 ### Added
 - **`notebook_open` opens the notebook and starts on an explicit request**: when
   the person's own message asks to start or open a notebook, the assistant

@@ -182,6 +182,13 @@ def _bounded(value, name: str) -> int:
     return value
 
 
+def _optional_size(value, name: str) -> Optional[int]:
+    """None for 0 (omitted, so the server picks the size), else a validated positive number."""
+    if isinstance(value, int) and not isinstance(value, bool) and value == 0:
+        return None
+    return _bounded(value, name)
+
+
 def launch(
     call: Call,
     web_base: str,
@@ -194,9 +201,9 @@ def launch(
 ) -> str:
     # Reject a bad number or root before any request is sent.
     _data_root_requests(data_roots)
-    _bounded(cpus, "cpus")
-    _bounded(memory_mb, "memory_mb")
-    _bounded(wall_minutes, "wall_minutes")
+    _optional_size(cpus, "cpus")
+    _optional_size(memory_mb, "memory_mb")
+    _optional_size(wall_minutes, "wall_minutes")
     created = _create_launch(
         call, _read_options(call), app, run_environment_id, data_roots, cpus, memory_mb, wall_minutes
     )
@@ -252,6 +259,13 @@ def _choose_environment(options: dict, run_environment_id: int):
     )
 
 
+def _find_app_row(apps: list, wanted_app: str) -> Optional[dict]:
+    return next(
+        (a for a in apps if str(a.get("kind", "")).lower() == wanted_app or str(a.get("name", "")).lower() == wanted_app),
+        None,
+    )
+
+
 def _create_launch(
     call: Call,
     options: dict,
@@ -269,12 +283,18 @@ def _create_launch(
     """
     wanted_app = (app or "marimo").strip().lower()
     roots = _data_root_requests(data_roots)
-    body = {
-        "cpus": _bounded(cpus, "cpus"),
-        "memoryMb": _bounded(memory_mb, "memory_mb"),
-        "wallMinutes": _bounded(wall_minutes, "wall_minutes"),
-        "dataRoots": roots,
-    }
+    body = {"dataRoots": roots}
+    # A size left at 0 stays out of the body: the server then uses the app's own declared
+    # size, else its kind default. An explicit value is sent unchanged (the server refuses
+    # one below the app's minimum, it never raises it).
+    for key, value, name in (
+        ("cpus", cpus, "cpus"),
+        ("memoryMb", memory_mb, "memory_mb"),
+        ("wallMinutes", wall_minutes, "wall_minutes"),
+    ):
+        size = _optional_size(value, name)
+        if size is not None:
+            body[key] = size
 
     apps = options.get("apps") or []
 
@@ -282,10 +302,7 @@ def _create_launch(
     if isinstance(chosen, _NeedsChoice):
         return chosen
 
-    app_row = next(
-        (a for a in apps if str(a.get("kind", "")).lower() == wanted_app or str(a.get("name", "")).lower() == wanted_app),
-        None,
-    )
+    app_row = _find_app_row(apps, wanted_app)
     if app_row is None:
         _fail(
             f"No launchable app named {wanted_app}.",
@@ -700,7 +717,8 @@ EXECUTABLE_KINDS = ("marimo",)
 # The server refuses these at launch with app_kind_not_supported.
 UNSUPPORTED_KINDS = ("rstudio", "dash", "generic")
 
-# Same defaults as hpc_app_launch.
+# Last fallback when neither the caller nor the app declares a size. The server uses its own
+# kind default when a field is left out of a launch, so this only feeds the cost estimate.
 _DEFAULT_CPUS = 1
 _DEFAULT_MEMORY_MB = 4096
 _DEFAULT_WALL_MINUTES = 60
@@ -817,13 +835,27 @@ def _reusable(rows: list, options: dict, kind: str, run_environment_id: int) -> 
     return matches[0] if matches else None
 
 
+def _effective_size(explicit, declared, fallback: int) -> int:
+    """The explicit value, else the app's declared one, else the kind default."""
+    if explicit:
+        return explicit
+    if isinstance(declared, int) and not isinstance(declared, bool) and declared > 0:
+        return declared
+    return fallback
+
+
 def _needs_confirmation(options: dict, kind: str, run_environment_id: int, cpus: int, memory_mb: int, wall_minutes: int) -> str:
     """The answer when nothing is reusable and the call did not confirm a new launch. Sends nothing."""
     chosen = _choose_environment(options, run_environment_id)
     if isinstance(chosen, _NeedsChoice):
         return json.dumps({"state": "needs_choice", **chosen.answer}, indent=2)
-    _bounded(cpus, "cpus")
-    _bounded(wall_minutes, "wall_minutes")
+    _optional_size(cpus, "cpus")
+    _optional_size(memory_mb, "memory_mb")
+    _optional_size(wall_minutes, "wall_minutes")
+    app_row = _find_app_row(options.get("apps") or [], kind) or {}
+    cpus = _effective_size(cpus, app_row.get("appCpus"), _DEFAULT_CPUS)
+    memory_mb = _effective_size(memory_mb, app_row.get("appMemoryMb"), _DEFAULT_MEMORY_MB)
+    wall_minutes = _effective_size(wall_minutes, app_row.get("appWallMinutes"), _DEFAULT_WALL_MINUTES)
     hours = round(cpus * wall_minutes / 60, 2)
     return json.dumps(
         {
@@ -874,9 +906,9 @@ def notebook_open(
                 options,
                 kind,
                 run_environment_id,
-                cpus or _DEFAULT_CPUS,
-                memory_mb or _DEFAULT_MEMORY_MB,
-                wall_minutes or _DEFAULT_WALL_MINUTES,
+                cpus,
+                memory_mb,
+                wall_minutes,
             )
         try:
             created = _create_launch(
@@ -885,9 +917,9 @@ def notebook_open(
                 kind,
                 run_environment_id,
                 data_roots,
-                cpus or _DEFAULT_CPUS,
-                memory_mb or _DEFAULT_MEMORY_MB,
-                wall_minutes or _DEFAULT_WALL_MINUTES,
+                cpus,
+                memory_mb,
+                wall_minutes,
             )
         except ToolError as e:
             try:
