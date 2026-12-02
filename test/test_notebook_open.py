@@ -150,11 +150,49 @@ def test_reuse_prefers_running_over_starting(via_client, http):
     assert json.loads(server.notebook_open())["launch_id"] == L1
 
 
-def test_reuse_only_launches_nothing_when_none_is_running(via_client, http):
+def test_unconfirmed_never_launches_when_nothing_is_running(via_client, http):
     http.side_effect = [_response(200, OPTIONS), _response(200, [])]
-    out = json.loads(server.notebook_open(reuse_only=True))
-    assert out["state"] == "none"
-    assert "confirm" in out["next_step"].lower()
+    out = json.loads(server.notebook_open())
+    assert _calls(http) == [
+        ("GET", "/api/v1/hpc-app-launches/options"),
+        ("GET", "/api/v1/hpc-app-launches"),
+    ]
+    assert out["state"] == "needs_confirmation"
+    assert out["run_environment_id"] == 7
+    assert out["run_environment"] == "Research cluster"
+    assert (out["cpus"], out["memory_mb"], out["wall_minutes"]) == (1, 4096, 60)
+    assert out["cpu_hours_at_most"] == 1.0
+    assert "confirmed=true" in out["next_step"]
+
+
+def test_the_cost_uses_the_requested_resources(via_client, http):
+    http.side_effect = [_response(200, OPTIONS), _response(200, [])]
+    out = json.loads(server.notebook_open(cpus=4, wall_minutes=90))
+    assert out["cpu_hours_at_most"] == 6.0
+    assert _posts(http) == []
+
+
+def test_unconfirmed_with_several_environments_asks_for_a_choice(via_client, http):
+    http.side_effect = [_response(200, TWO_ENVS), _response(200, [])]
+    out = json.loads(server.notebook_open())
+    assert out["state"] == "needs_choice"
+    assert _posts(http) == []
+
+
+def test_unconfirmed_with_a_named_environment_names_it(via_client, http):
+    http.side_effect = [_response(200, TWO_ENVS), _response(200, [])]
+    out = json.loads(server.notebook_open(run_environment_id=8))
+    assert out["state"] == "needs_confirmation"
+    assert out["run_environment"] == "Other cluster"
+    assert _posts(http) == []
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_reuse_works_with_either_value(via_client, http, confirmed):
+    http.side_effect = [_response(200, OPTIONS), _response(200, [_view()])]
+    out = json.loads(server.notebook_open(confirmed=confirmed))
+    assert out["launch_id"] == L1
+    assert out["reused"] is True
     assert _posts(http) == []
 
 
@@ -165,7 +203,7 @@ def test_launches_with_the_launch_defaults_when_none_is_running(via_client, http
         _response(201, _view(L1, "requested")),
         _response(200, _view(L1, "running")),
     ]
-    out = json.loads(server.notebook_open())
+    out = json.loads(server.notebook_open(confirmed=True))
     assert _calls(http) == [
         ("GET", "/api/v1/hpc-app-launches/options"),
         ("GET", "/api/v1/hpc-app-launches"),
@@ -184,7 +222,7 @@ def test_launch_passes_the_requested_resources_and_roots(via_client, http):
         _response(200, []),
         _response(201, _view(L1, "running")),
     ]
-    server.notebook_open(cpus=4, memory_mb=16384, wall_minutes=30, run_environment_id=7, data_roots=["scratch"])
+    server.notebook_open(confirmed=True, cpus=4, memory_mb=16384, wall_minutes=30, run_environment_id=7, data_roots=["scratch"])
     body = http.call_args_list[2].kwargs["json"]
     assert (body["cpus"], body["memoryMb"], body["wallMinutes"]) == (4, 16384, 30)
     assert body["dataRoots"] == [{"name": "scratch"}]
@@ -195,7 +233,7 @@ def test_a_launch_still_starting_after_the_wait_says_to_call_again(via_client, h
         [_response(200, OPTIONS), _response(200, []), _response(201, _view(L1, "requested"))]
         + [_response(200, _view(L1, "queued"))] * 40
     )
-    out = json.loads(server.notebook_open())
+    out = json.loads(server.notebook_open(confirmed=True))
     assert out["state"] == "queued"
     assert "notebook_open again" in out["next_step"]
     assert "do not launch" in out["next_step"].lower()
@@ -209,7 +247,7 @@ def test_the_wait_is_bounded_to_about_fifty_seconds(via_client, http):
         + [_response(200, _view(L1, "starting"))] * 100
     )
     with patch.object(client_module.time, "sleep") as sleep:
-        server.notebook_open()
+        server.notebook_open(confirmed=True)
     assert 40 <= sum(c.args[0] for c in sleep.call_args_list) <= 55
 
 
@@ -237,7 +275,7 @@ def test_a_server_refusal_of_the_kind_is_answered_clearly(via_client, http):
         _response(200, []),
         _response(400, {"reason": "app_kind_not_supported"}),
     ]
-    out = json.loads(server.notebook_open())
+    out = json.loads(server.notebook_open(confirmed=True))
     assert out["state"] == "not_supported"
     assert "not available on the cluster yet" in out["message"]
 
@@ -249,7 +287,7 @@ def test_a_launch_refusal_keeps_its_reason(via_client, http):
         _response(403, {"reason": "resources_exceed_caps"}),
     ]
     with pytest.raises(ToolError) as e:
-        server.notebook_open()
+        server.notebook_open(confirmed=True)
     assert json.loads(str(e.value))["reason"] == "resources_exceed_caps"
 
 
@@ -260,7 +298,7 @@ def test_an_ended_launch_gets_an_ask_first_next_step(via_client, http):
         _response(201, _view(L1, "requested")),
         _response(200, _view(L1, "ended", endReason="wall_time")),
     ]
-    out = json.loads(server.notebook_open())
+    out = json.loads(server.notebook_open(confirmed=True))
     assert out["state"] == "ended"
     assert out["end_reason"] == "wall_time"
     assert "ask" in out["next_step"].lower()

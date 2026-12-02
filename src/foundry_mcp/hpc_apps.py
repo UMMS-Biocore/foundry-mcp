@@ -223,6 +223,35 @@ class _Created:
         self.chosen = chosen
 
 
+def _choose_environment(options: dict, run_environment_id: int):
+    """The run environment to use, or _NeedsChoice when the person must pick one."""
+    environments = options.get("environments") or []
+    if run_environment_id:
+        chosen = next((e for e in environments if e.get("profileClusterId") == run_environment_id), None)
+        if chosen is None:
+            _fail(
+                "That run environment is not one you can launch apps on.",
+                "run_environment_unavailable",
+                environments=environments,
+            )
+        return chosen
+    if len(environments) == 1:
+        return environments[0]
+    if not environments:
+        _fail(
+            "You have no run environment with cluster apps turned on.",
+            "no_run_environment",
+        )
+    # More than one: the assistant asks the person, then calls again with the id.
+    return _NeedsChoice(
+        {
+            "needs_choice": "run_environment_id",
+            "message": "Ask the person which run environment to use, then call again with run_environment_id.",
+            "environments": environments,
+        }
+    )
+
+
 def _create_launch(
     call: Call,
     options: dict,
@@ -247,34 +276,11 @@ def _create_launch(
         "dataRoots": roots,
     }
 
-    environments = options.get("environments") or []
     apps = options.get("apps") or []
 
-    chosen = None
-    if run_environment_id:
-        chosen = next((e for e in environments if e.get("profileClusterId") == run_environment_id), None)
-        if chosen is None:
-            _fail(
-                "That run environment is not one you can launch apps on.",
-                "run_environment_unavailable",
-                environments=environments,
-            )
-    elif len(environments) == 1:
-        chosen = environments[0]
-    elif not environments:
-        _fail(
-            "You have no run environment with cluster apps turned on.",
-            "no_run_environment",
-        )
-    else:
-        # More than one: the assistant asks the person, then calls again with the id.
-        return _NeedsChoice(
-            {
-                "needs_choice": "run_environment_id",
-                "message": "Ask the person which run environment to use, then call again with run_environment_id.",
-                "environments": environments,
-            }
-        )
+    chosen = _choose_environment(options, run_environment_id)
+    if isinstance(chosen, _NeedsChoice):
+        return chosen
 
     app_row = next(
         (a for a in apps if str(a.get("kind", "")).lower() == wanted_app or str(a.get("name", "")).lower() == wanted_app),
@@ -808,6 +814,34 @@ def _reusable(rows: list, options: dict, kind: str, run_environment_id: int) -> 
     return matches[0] if matches else None
 
 
+def _needs_confirmation(options: dict, kind: str, run_environment_id: int, cpus: int, memory_mb: int, wall_minutes: int) -> str:
+    """The answer when nothing is reusable and the call did not confirm a new launch. Sends nothing."""
+    chosen = _choose_environment(options, run_environment_id)
+    if isinstance(chosen, _NeedsChoice):
+        return json.dumps({"state": "needs_choice", **chosen.answer}, indent=2)
+    _bounded(cpus, "cpus")
+    _bounded(wall_minutes, "wall_minutes")
+    hours = round(cpus * wall_minutes / 60, 2)
+    return json.dumps(
+        {
+            "state": "needs_confirmation",
+            "app": kind,
+            "run_environment_id": chosen.get("profileClusterId"),
+            "run_environment": chosen.get("name"),
+            "cpus": cpus,
+            "memory_mb": memory_mb,
+            "wall_minutes": wall_minutes,
+            "cpu_hours_at_most": hours,
+            "next_step": (
+                f"no {kind} launch is running and nothing was launched. A new one uses up to {hours} CPU "
+                f"hours on {chosen.get('name')}. Ask the person to confirm the run environment, cpus, "
+                "memory and minutes, then call notebook_open again with the same values and confirmed=true."
+            ),
+        },
+        indent=2,
+    )
+
+
 def notebook_open(
     call: Call,
     web_base: str,
@@ -818,7 +852,7 @@ def notebook_open(
     wall_minutes: int,
     run_environment_id: int,
     data_roots,
-    reuse_only: bool = False,
+    confirmed: bool = False,
 ) -> str:
     kind = (app or "marimo").strip().lower()
     if kind in UNSUPPORTED_KINDS:
@@ -829,18 +863,14 @@ def notebook_open(
     launch = _reusable(rows, options, kind, run_environment_id or 0)
     reused = launch is not None
     if launch is None:
-        if reuse_only:
-            return json.dumps(
-                {
-                    "state": "none",
-                    "app": kind,
-                    "next_step": (
-                        f"no {kind} launch is running. A new launch uses cluster time: confirm the run "
-                        "environment, cpus, memory and minutes with the person, then call notebook_open "
-                        "again without reuse_only."
-                    ),
-                },
-                indent=2,
+        if not confirmed:
+            return _needs_confirmation(
+                options,
+                kind,
+                run_environment_id,
+                cpus or _DEFAULT_CPUS,
+                memory_mb or _DEFAULT_MEMORY_MB,
+                wall_minutes or _DEFAULT_WALL_MINUTES,
             )
         try:
             created = _create_launch(

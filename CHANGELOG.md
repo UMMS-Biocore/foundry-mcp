@@ -5,11 +5,13 @@
 ### Added
 - **Open my notebook**: `notebook_open(app)` is the whole open flow in one call.
   It reuses your running marimo, jupyter or shiny launch (no confirmation
-  needed) and launches only when there is none, through the same path as
+  needed) and launches only when there is none and the call is confirmed, through the same path as
   `hpc_app_launch`. It waits up to about 50 seconds for the launch to run and
   answers one block: launch id, state, run environment id and name, resources,
   `ends_at`, `open_link` (a Foundry Connect page link with no login in it),
-  `can_run_code` and a `next_step`. `reuse_only=true` looks without launching.
+  `can_run_code` and a `next_step`. A new launch needs `confirmed=true`: without it the answer is
+  `needs_confirmation` with the run environment, the resources and the CPU hours
+  at most, and nothing is launched.
   rstudio, dash and generic answer "not available on the cluster yet".
   `get_started(topic="notebooks")` describes the flow.
 - **`app_execute` and `app_operation_status` without a launch id**: `launch_id`

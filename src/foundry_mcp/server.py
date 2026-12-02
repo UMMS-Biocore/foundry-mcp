@@ -6583,9 +6583,11 @@ _RECIPES = [
             "notebook_open(app='marimo') (or 'jupyter', 'shiny'): the whole "
             "open flow in one call. It reuses your running notebook when there "
             "is one (no confirmation needed) and only launches when there is "
-            "none. A new launch uses cluster time, so confirm the run "
-            "environment, cpus, memory and minutes with the user first; "
-            "notebook_open(reuse_only=true) looks without ever launching.",
+            "none and the call passes confirmed=true. A new launch uses cluster "
+            "time: ask the user to confirm the run environment, cpus, memory "
+            "and minutes, then call again with confirmed=true. Without it "
+            "nothing new is launched: the answer is needs_confirmation with "
+            "the environment, resources and CPU hours.",
             "Sizes: leave cpus, memory_mb and wall_minutes out for the defaults "
             "(1 CPU, 4096 MB, 60 minutes), or pass them within the run "
             "environment's limits. With several run environments the answer is "
@@ -8741,7 +8743,7 @@ def notebook_open(
     wall_minutes: int = 0,
     run_environment_id: int = 0,
     data_roots: list = [],
-    reuse_only: bool = False,
+    confirmed: bool = False,
 ) -> str:
     """
     Open the person's notebook on the cluster: "open my notebook", "open a
@@ -8752,12 +8754,14 @@ def notebook_open(
 
     It first looks for a running (or starting) launch of that app that is
     yours and REUSES it: reusing costs nothing and needs no confirmation. Only
-    when there is none does it launch one, through the same path as
-    hpc_app_launch. A NEW launch consumes cluster time, so before calling
-    without a running notebook confirm the run environment, the data roots and
-    the CPUs, memory and minutes with the person. To look without ever
-    launching, pass reuse_only=true: the answer is state none when nothing is
-    running. cpus, memory_mb and wall_minutes at 0 use the same defaults as
+    when there is none AND the call passes confirmed=true does it launch one,
+    through the same path as hpc_app_launch. A NEW launch consumes cluster
+    time. With confirmed false (the default) and nothing running, nothing is
+    launched: the answer is state needs_confirmation with the run environment,
+    the resources that would be used and the cost as CPU hours at most. Ask
+    the person to confirm those, then call again with the same values and
+    confirmed=true. Never pass confirmed=true before the person has agreed.
+    cpus, memory_mb and wall_minutes at 0 use the same defaults as
     hpc_app_launch (1 CPU, 4096 MB, 60 minutes); keep them within the run
     environment's limits (see hpc_app_launch). With several run environments
     and no run_environment_id the answer is needs_choice with the list: ask the
@@ -8777,7 +8781,7 @@ def notebook_open(
     """
     return _hpc_apps.notebook_open(
         _hpc_call, _web_base_url(), _hpc_caller(), app, cpus, memory_mb, wall_minutes,
-        run_environment_id, data_roots, reuse_only,
+        run_environment_id, data_roots, confirmed,
     )
 
 
