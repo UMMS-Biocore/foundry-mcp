@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **`notebook_open` opens the notebook and starts on an explicit request**: when
+  the person's own message asks to start or open a notebook, the assistant
+  passes `confirmed=true` at the default size without asking, opens `open_link`
+  in its built in browser when it has one, and then edits cells with
+  `app_execute` without asking which notebook. Vague messages still never
+  launch. The `next_step` texts, the `notebook_open` and `app_execute`
+  descriptions and the `get_started` notebook recipe say so.
 - **Open my notebook**: `notebook_open(app)` is the whole open flow in one call.
   It reuses your running marimo, jupyter or shiny launch (no confirmation
   needed) and launches only when there is none and the call is confirmed, through the same path as

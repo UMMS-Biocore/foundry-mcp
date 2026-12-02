@@ -492,3 +492,50 @@ def test_get_started_has_a_notebooks_topic():
     text = " ".join(recipes[0]["steps"])
     for needle in ("notebook_open", "open_link", "hpc_app_stop", "app_execute"):
         assert needle in text
+
+
+# ------------------------------------------------------------------ auto open flow
+
+
+def test_running_next_step_opens_in_the_browser_then_edits(via_client, http):
+    http.side_effect = [_response(200, OPTIONS), _response(200, [_view()])]
+    step = json.loads(server.notebook_open())["next_step"]
+    assert "open open_link in your built in browser now if you have a browser tool" in step
+    assert "otherwise give the person open_link" in step
+    assert "app_execute (op cells first, then create_cell or edit_cell)" in step
+    assert "without asking which notebook" in step
+
+
+def test_starting_next_step_reuses_the_launch(via_client, http):
+    http.side_effect = (
+        [_response(200, OPTIONS), _response(200, []), _response(201, _view(L1, "requested"))]
+        + [_response(200, _view(L1, "queued"))] * 40
+    )
+    step = json.loads(server.notebook_open(confirmed=True))["next_step"]
+    assert "call notebook_open again (it reuses this launch, it never starts a second one)" in step
+
+
+def test_needs_confirmation_next_step_treats_an_explicit_request_as_confirmation(via_client, http):
+    http.side_effect = [_response(200, OPTIONS), _response(200, [])]
+    step = json.loads(server.notebook_open())["next_step"]
+    assert "asked to start or open a notebook" in step
+    assert "that is the confirmation" in step
+    assert "confirmed=true" in step
+
+
+def test_descriptions_make_the_explicit_request_the_confirmation():
+    doc = " ".join(server.notebook_open.__doc__.split())
+    assert "confirmed=true directly" in doc
+    assert "built in browser" in doc
+    assert "never launches" in doc
+    first = server.app_execute.__doc__.strip().splitlines()[0]
+    assert first.startswith("Edit the person's notebook: op cells to read, create_cell to add")
+    assert "launch_id can be left empty after notebook_open" in first
+
+
+def test_get_started_recipe_has_the_four_step_flow_and_examples():
+    recipe = json.loads(server.get_started(topic="open my notebook"))["data"]["recipes"][0]
+    text = " ".join(recipe["steps"])
+    assert "confirmed=true" in text and "built in browser" in text and "create_cell" in text
+    assert "Start my marimo notebook and open it" in text + recipe["when"]
+    assert "Add a cell that" in text + recipe["when"]
