@@ -3,6 +3,30 @@
 ## [Unreleased]
 
 ### Added
+- **Open my notebook**: `notebook_open(app)` is the whole open flow in one call.
+  It reuses your running marimo, jupyter or shiny launch (no confirmation
+  needed) and launches only when there is none, through the same path as
+  `hpc_app_launch`. It waits up to about 50 seconds for the launch to run and
+  answers one block: launch id, state, run environment id and name, resources,
+  `ends_at`, `open_link` (a Foundry Connect page link with no login in it),
+  `can_run_code` and a `next_step`. `reuse_only=true` looks without launching.
+  rstudio, dash and generic answer "not available on the cluster yet".
+  `get_started(topic="notebooks")` describes the flow.
+- **`app_execute` and `app_operation_status` without a launch id**: `launch_id`
+  is optional. The launch `notebook_open` last answered with is used while it
+  runs, else your single running marimo notebook. Several or none answer
+  `needs_choice` with the candidates. Jupyter and shiny answer that running code
+  is not supported for them yet, with the `open_link`.
+- **`next_step` on the cluster app tools**: `hpc_app_launch`, `hpc_app_status`,
+  `hpc_app_list` and `hpc_app_stop` now say what to do next, and `hpc_app_list`
+  shows each launch's app kind and run environment name.
+
+- **No login secret in a cluster app answer**: any address or key that could
+  carry a login (a `url`, a ticket, a cookie, a `?t=` query) is removed from the
+  cluster app answers. Give the person `open_link` instead.
+- **`app_execute` description**: the administrator can allow running code with
+  one origin per launch or by allowing the shared origin. A 409
+  `app_origin_not_isolated` means neither is turned on.
 - **Node settings on pipelines**: `get_pipeline`'s `graph` now carries each
   node's `settings`, and `create_pipeline_config`, `create_pipeline` and
   `update_pipeline` accept `settings` on entries of every kind (`defVal`,
