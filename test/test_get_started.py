@@ -75,7 +75,7 @@ class TestGetStarted:
 
     def test_an_unknown_topic_falls_back_to_everything(self):
         parsed = _recipes(topic="quantum teleportation")
-        assert len(parsed["data"]["recipes"]) == 4
+        assert len(parsed["data"]["recipes"]) == 5
         assert "all" in parsed["summary"].lower()
 
     def test_the_chain_recipe_runs_the_steps_as_one_job(self):

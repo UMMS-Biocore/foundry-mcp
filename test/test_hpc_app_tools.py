@@ -274,9 +274,13 @@ def test_launch_rejects_a_bad_number_before_any_request(via_client, http):
 
 
 def test_list_gets_the_launches(via_client, http):
-    http.side_effect = [_response(200, [VIEW])]
+    http.side_effect = [_response(200, [VIEW]), _response(200, ONE_ENV)]
     out = json.loads(server.hpc_app_list())
-    assert _calls(http) == [("GET", "/api/v1/hpc-app-launches")]
+    # The options are read only to add the app kind and the environment name.
+    assert _calls(http) == [
+        ("GET", "/api/v1/hpc-app-launches"),
+        ("GET", "/api/v1/hpc-app-launches/options"),
+    ]
     assert out["launches"] == [VIEW]
 
 
