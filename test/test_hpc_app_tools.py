@@ -97,7 +97,16 @@ def test_launch_sends_an_empty_data_roots_list_when_none_asked(via_client, http)
     server.hpc_app_launch()
     body = _sent_body(http.call_args_list[1])
     assert body["dataRoots"] == [] and "mounts" not in body
-    assert (body["cpus"], body["memoryMb"], body["wallMinutes"]) == (1, 4096, 60)
+    # Omitted sizes stay out of the body so the server resolves them from the app.
+    assert not {"cpus", "memoryMb", "wallMinutes"} & set(body)
+
+
+def test_launch_sends_only_the_sizes_that_were_passed(via_client, http):
+    http.side_effect = [_response(200, ONE_ENV), _response(201, VIEW)]
+    server.hpc_app_launch(cpus=4)
+    body = _sent_body(http.call_args_list[1])
+    assert body["cpus"] == 4
+    assert "memoryMb" not in body and "wallMinutes" not in body
 
 
 def test_launch_passes_data_root_objects_through(via_client, http):
@@ -269,7 +278,14 @@ def test_stop_generic_server_error_body_is_unknown_not_refused(via_client, http)
 
 def test_launch_rejects_a_bad_number_before_any_request(via_client, http):
     with pytest.raises(ToolError):
-        server.hpc_app_launch(cpus=0)
+        server.hpc_app_launch(cpus=-1)
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize("bad", [True, 1.5, "2", -3])
+def test_launch_still_refuses_a_non_positive_or_non_int_size(via_client, http, bad):
+    with pytest.raises(ToolError):
+        server.hpc_app_launch(memory_mb=bad)
     http.assert_not_called()
 
 

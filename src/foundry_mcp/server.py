@@ -6587,7 +6587,8 @@ _RECIPES = [
             "is one. When the user's own message asks to start or open a "
             "notebook (for example 'Start my marimo notebook and open it'), "
             "that IS the confirmation: pass confirmed=true directly at the "
-            "default size (1 CPU, 4096 MB, 60 minutes). Ask first only when "
+            "app's default size (the app's own minimum when it declares one; the "
+            "needs_confirmation answer shows the numbers). Ask first only when "
             "the user named larger resources or the answer is needs_choice "
             "(several run environments: ask which one). A vague message never "
             "launches: the answer is needs_confirmation and nothing starts.",
@@ -8685,9 +8686,9 @@ def hpc_app_launch(
     app: str = "marimo",
     run_environment_id: int = 0,
     data_roots: list = [],
-    cpus: int = 1,
-    memory_mb: int = 4096,
-    wall_minutes: int = 60,
+    cpus: int = 0,
+    memory_mb: int = 0,
+    wall_minutes: int = 0,
 ) -> str:
     """
     Launch an app (marimo by default) as a batch job on one of your cluster run
@@ -8699,6 +8700,11 @@ def hpc_app_launch(
     the run environment, the data roots and the CPUs, memory and minutes with
     the user before calling.
 
+    cpus, memory_mb and wall_minutes at 0 (the default) are left out of the
+    request, so the server uses the app's own declared size (its minimum when
+    it declares one), else its kind default. A value you pass is sent as it is
+    and is refused when it is below the app's minimum.
+
     With run_environment_id 0 and exactly one usable run environment, that one
     is used. With several, the answer has needs_choice and the list: ask the
     user, then call again with the id. `data_roots` are names from that list;
@@ -8709,8 +8715,9 @@ def hpc_app_launch(
     maxWindowCpuMinutes (CPU minutes per window); null means not set. Read them
     before you choose numbers, and keep wall_minutes within maxWallMinutes and
     maxJobWallMinutes, cpus within maxCpus, memory_mb within maxMemoryMb, and
-    cpus x wall_minutes within maxWindowCpuMinutes. The default of 60 minutes
-    is only a default: lower it when the environment's limit is smaller. When
+    cpus x wall_minutes within maxWindowCpuMinutes. The app's default size is
+    only a default: pass a smaller wall_minutes when the environment's limit is
+    smaller. When
     the answer lists environments (needs_choice or run_environment_unavailable)
     read the limits there; a refusal with reason resources_exceed_caps returns
     the chosen environment's limits as `limits`.
@@ -8770,9 +8777,11 @@ def notebook_open(
     the person to confirm those, then call again with the same values and
     confirmed=true. Never pass confirmed=true unless the person asked for a
     notebook or agreed.
-    cpus, memory_mb and wall_minutes at 0 use the same defaults as
-    hpc_app_launch (1 CPU, 4096 MB, 60 minutes); keep them within the run
-    environment's limits (see hpc_app_launch). With several run environments
+    cpus, memory_mb and wall_minutes at 0 are left out of the launch, so the
+    app's own default size is used (the app's own minimum when it declares one,
+    else the kind default); the needs_confirmation answer shows those numbers.
+    A value you pass is sent as it is and is refused when it is below the app's
+    minimum. Keep them within the run environment's limits (see hpc_app_launch). With several run environments
     and no run_environment_id the answer is needs_choice with the list: ask the
     person, then call again.
 

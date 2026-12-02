@@ -160,6 +160,7 @@ def test_unconfirmed_never_launches_when_nothing_is_running(via_client, http):
     assert out["state"] == "needs_confirmation"
     assert out["run_environment_id"] == 7
     assert out["run_environment"] == "Research cluster"
+    # The app declares no size here, so the kind default is the last fallback.
     assert (out["cpus"], out["memory_mb"], out["wall_minutes"]) == (1, 4096, 60)
     assert out["cpu_hours_at_most"] == 1.0
     assert "confirmed=true" in out["next_step"]
@@ -211,9 +212,41 @@ def test_launches_with_the_launch_defaults_when_none_is_running(via_client, http
         ("GET", f"/api/v1/hpc-app-launches/{L1}"),
     ]
     body = http.call_args_list[2].kwargs["json"]
-    assert body == {"appId": 11, "profileClusterId": 7, "cpus": 1, "memoryMb": 4096, "wallMinutes": 60, "dataRoots": []}
+    assert body == {"appId": 11, "profileClusterId": 7, "dataRoots": []}
     assert out["state"] == "running"
     assert out["reused"] is False
+
+
+SIZED_OPTIONS = {
+    "environments": OPTIONS["environments"],
+    "apps": [{"appId": 11, "name": "Marimo notebook", "kind": "marimo", "appCpus": 2, "appMemoryMb": 8192, "appWallMinutes": None}],
+}
+
+
+def test_omitted_sizes_are_left_out_so_the_app_minimum_applies(via_client, http):
+    http.side_effect = [_response(200, SIZED_OPTIONS), _response(200, []), _response(201, _view(L1, "running"))]
+    server.notebook_open(confirmed=True)
+    body = http.call_args_list[2].kwargs["json"]
+    assert not {"cpus", "memoryMb", "wallMinutes"} & set(body)
+    assert body["appId"] == 11
+
+
+def test_needs_confirmation_shows_the_apps_declared_size(via_client, http):
+    http.side_effect = [_response(200, SIZED_OPTIONS), _response(200, [])]
+    out = json.loads(server.notebook_open())
+    assert (out["cpus"], out["memory_mb"], out["wall_minutes"]) == (2, 8192, 60)
+    assert out["cpu_hours_at_most"] == 2.0
+    assert _posts(http) == []
+
+
+def test_an_explicit_size_is_sent_unchanged_and_wins_in_the_estimate(via_client, http):
+    http.side_effect = [_response(200, SIZED_OPTIONS), _response(200, []), _response(200, SIZED_OPTIONS), _response(200, []), _response(201, _view(L1, "running"))]
+    out = json.loads(server.notebook_open(cpus=4))
+    assert (out["cpus"], out["memory_mb"]) == (4, 8192)
+    server.notebook_open(cpus=4, confirmed=True)
+    body = http.call_args_list[4].kwargs["json"]
+    assert body["cpus"] == 4
+    assert "memoryMb" not in body and "wallMinutes" not in body
 
 
 def test_launch_passes_the_requested_resources_and_roots(via_client, http):
