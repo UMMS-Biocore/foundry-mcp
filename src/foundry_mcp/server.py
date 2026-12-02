@@ -6578,26 +6578,29 @@ _RECIPES = [
         "id": "open_a_notebook",
         "name": "Open my notebook on the cluster",
         "when": "The user says 'open my notebook', 'open a jupyter notebook' or "
-                "asks for a marimo, jupyter or shiny app on the cluster.",
+                "asks for a marimo, jupyter or shiny app on the cluster. "
+                "Example sentences: 'Start my marimo notebook and open it', "
+                "'Add a cell that ...'.",
         "steps": [
             "notebook_open(app='marimo') (or 'jupyter', 'shiny'): the whole "
             "open flow in one call. It reuses your running notebook when there "
-            "is one (no confirmation needed) and only launches when there is "
-            "none and the call passes confirmed=true. A new launch uses cluster "
-            "time: ask the user to confirm the run environment, cpus, memory "
-            "and minutes, then call again with confirmed=true. Without it "
-            "nothing new is launched: the answer is needs_confirmation with "
-            "the environment, resources and CPU hours.",
-            "Sizes: leave cpus, memory_mb and wall_minutes out for the defaults "
-            "(1 CPU, 4096 MB, 60 minutes), or pass them within the run "
-            "environment's limits. With several run environments the answer is "
-            "needs_choice: ask which one.",
+            "is one. When the user's own message asks to start or open a "
+            "notebook (for example 'Start my marimo notebook and open it'), "
+            "that IS the confirmation: pass confirmed=true directly at the "
+            "default size (1 CPU, 4096 MB, 60 minutes). Ask first only when "
+            "the user named larger resources or the answer is needs_choice "
+            "(several run environments: ask which one). A vague message never "
+            "launches: the answer is needs_confirmation and nothing starts.",
             "If the state is starting, call notebook_open again. It reuses the "
             "launch; never launch a second one.",
-            "Give the user the open_link from the answer, exactly as it is, and "
-            "no other address. It is a Foundry Connect page link with no login "
-            "in it.",
-            "To work in a marimo notebook use app_execute (launch_id can be left "
+            "When the state is running, open open_link in your built in "
+            "browser now if you have a browser tool (navigate to it; it signs "
+            "in through the browser session and opens the notebook as editor), "
+            "otherwise give the user the open_link exactly as it is, and no "
+            "other address.",
+            "Then use app_execute for every edit the user asks for (for "
+            "example 'Add a cell that ...'): op cells first, then create_cell "
+            "or edit_cell, without asking which notebook (launch_id can be left "
             "out). Jupyter and shiny open through open_link only: running code "
             "in them is not supported yet.",
             "hpc_app_stop(launch_id) frees the cluster time when the user is "
@@ -8756,11 +8759,17 @@ def notebook_open(
     yours and REUSES it: reusing costs nothing and needs no confirmation. Only
     when there is none AND the call passes confirmed=true does it launch one,
     through the same path as hpc_app_launch. A NEW launch consumes cluster
-    time. With confirmed false (the default) and nothing running, nothing is
+    time. When the person's own message asks to start or open a notebook
+    ("start", "open", "launch my notebook"), that IS the confirmation for a new
+    launch at the default size: call notebook_open with confirmed=true directly,
+    without asking. Ask first only when the person named resources above the
+    defaults or the environment is ambiguous (needs_choice). A vague message
+    such as "can you help with data" never launches. With confirmed false (the default) and nothing running, nothing is
     launched: the answer is state needs_confirmation with the run environment,
     the resources that would be used and the cost as CPU hours at most. Ask
     the person to confirm those, then call again with the same values and
-    confirmed=true. Never pass confirmed=true before the person has agreed.
+    confirmed=true. Never pass confirmed=true unless the person asked for a
+    notebook or agreed.
     cpus, memory_mb and wall_minutes at 0 use the same defaults as
     hpc_app_launch (1 CPU, 4096 MB, 60 minutes); keep them within the run
     environment's limits (see hpc_app_launch). With several run environments
@@ -8773,8 +8782,13 @@ def notebook_open(
     known, open_link, can_run_code (true for marimo only) and next_step. State
     starting means call notebook_open again, which reuses the launch: never
     launch a second one. open_link is a Foundry Connect page link without any
-    login in it: give the person exactly that, and never print any other
-    address. app_execute then works in this notebook with launch_id left out.
+    login in it. When the state is running, open open_link in your built in
+    browser now if you have a browser tool (navigate to it; it signs in
+    through the browser session and opens the notebook as editor), otherwise
+    give the person exactly that link, and never print any other address. Then
+    use app_execute (op cells first, then create_cell or edit_cell) for every
+    edit the person asks for, with launch_id left out and without asking which
+    notebook.
 
     A 403 with reason execution_not_granted means the user must reconnect
     Foundry Connect and tick "Run code in my cluster notebooks".
@@ -8838,6 +8852,8 @@ def app_execute(
     wait_seconds: int = 45,
 ):
     """
+    Edit the person's notebook: op cells to read, create_cell to add, edit_cell to change, run_cell to run; the launch_id can be left empty after notebook_open.
+
     Read, create, edit and run cells in the person's RUNNING cluster notebook
     (marimo), while they watch. The launch must be running (see notebook_open
     and hpc_app_status). Every call is recorded. Needs the "Run code in my

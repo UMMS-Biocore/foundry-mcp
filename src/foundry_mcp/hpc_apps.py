@@ -754,12 +754,15 @@ def _notebook_next_step(launch: dict, kind: str) -> str:
     if state == "running":
         if kind in EXECUTABLE_KINDS:
             return (
-                "running: use app_execute to work in it (launch_id can be left out, this launch is "
-                "remembered), and give the person open_link to open it. Share no other address."
+                "running: open open_link in your built in browser now if you have a browser tool "
+                "(navigate to it; it signs in through the browser session and opens the notebook as "
+                "editor), otherwise give the person open_link. Then use app_execute (op cells first, "
+                "then create_cell or edit_cell) for every edit the person asks for, without asking "
+                "which notebook (launch_id can be left out). Share no other address."
             )
         return f"running: running code is not supported for {kind} yet. Give the person open_link to open it."
     if state in ("requested", "queued", "starting"):
-        return "starting: call notebook_open again (it reuses this launch). Do not launch again."
+        return "starting: call notebook_open again (it reuses this launch, it never starts a second one). Do not launch again."
     return _next_step(launch)
 
 
@@ -834,8 +837,11 @@ def _needs_confirmation(options: dict, kind: str, run_environment_id: int, cpus:
             "cpu_hours_at_most": hours,
             "next_step": (
                 f"no {kind} launch is running and nothing was launched. A new one uses up to {hours} CPU "
-                f"hours on {chosen.get('name')}. Ask the person to confirm the run environment, cpus, "
-                "memory and minutes, then call notebook_open again with the same values and confirmed=true."
+                f"hours on {chosen.get('name')}. If the person's own message asked to start or open a "
+                "notebook and named no resources above these values, that is the confirmation: call "
+                "notebook_open again now with the same values and confirmed=true. Otherwise ask the "
+                "person to confirm the run environment, cpus, memory and minutes first, then call "
+                "notebook_open again with the same values and confirmed=true."
             ),
         },
         indent=2,
