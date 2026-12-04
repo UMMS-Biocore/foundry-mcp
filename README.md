@@ -202,6 +202,26 @@ after the user agrees.
 
 ---
 
+### 🏷️ Process Publication (7 tools)
+
+Take a process revision from draft to a published revision in its connected
+repository: validate it, start publication, capture an accepted test run as its
+example, then publish. Every tool needs write permission on the process and
+Foundry Connect 2.29.1 or later. Test runs are started from the normal run flow,
+not from these tools.
+
+| Tool | What It Does |
+| ---- | ------------ |
+| `get_process_publication_status` | Show the revision's state and which publication requirement is unmet, and why (writes nothing) |
+| `validate_process_revision` | Validate the revision's contract and record the result |
+| `reserve_process_publication` | Start publication: reserve the container digest and open a publication attempt |
+| `capture_process_example` | Capture an accepted test run as the revision's example |
+| `get_process_example` | Read the revision's example; the HTML report only when asked (`include_report`) |
+| `publish_process_revision` | Publish the revision once, permanently, after the user agrees (`confirm_publish`) |
+| `deprecate_process_revision` | Mark a published revision as no longer recommended, with a reason and an optional successor, after the user agrees (`confirm_deprecate`); cannot be undone |
+
+---
+
 ### 📂 Menu Group Management (4 tools)
 
 Organize processes into groups, and find the groups pipelines are listed under.

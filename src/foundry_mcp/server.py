@@ -9393,18 +9393,23 @@ def _portability_refusal(error: Exception) -> Optional[dict]:
     return None
 
 
-def _git_call(method: str, endpoint: str, action: str, data: dict = None) -> str:
-    """Call a git endpoint and return its JSON, raising ToolError on failure."""
+def _git_request(method: str, endpoint: str, action: str, data: dict = None):
+    """Call a git endpoint and return its parsed body, raising ToolError on failure."""
     try:
         via_client = get_client()
         logger.info(f"{action}: {method} {endpoint}")
         kwargs = {"method": method, "endpoint": endpoint}
         if data is not None:
             kwargs["data"] = data
-        return json.dumps(via_client.call(**kwargs), indent=2)
+        return via_client.call(**kwargs)
     except Exception as e:
         logger.error(f"Error {action}: {e}")
         raise ToolError(json.dumps(_server_refusal(e) or {"error": str(e)})) from e
+
+
+def _git_call(method: str, endpoint: str, action: str, data: dict = None) -> str:
+    """Call a git endpoint and return its JSON, raising ToolError on failure."""
+    return json.dumps(_git_request(method, endpoint, action, data), indent=2)
 
 
 @mcp.tool()
@@ -9696,6 +9701,176 @@ def list_pipeline_menu_groups() -> str:
     Process menu groups are a separate list (see list_menu_groups).
     """
     return _git_call("GET", "/api/v1/menu-group/pipeline", "listing pipeline menu groups")
+
+
+# ============================================================================
+# Process publication
+#
+# A process revision climbs a ladder before it can be published: validated,
+# tested, an example captured, then ready to publish. Publishing commits the
+# revision to its connected repository once and records it as immutable.
+# Each tool calls one route; the server checks write permission and every
+# rung, and its refusal is raised with the server's message and status.
+#
+# Test runs are not started here. They spend cluster time and have their own
+# confirmation in the run flow.
+# ============================================================================
+
+
+@mcp.tool()
+def get_process_publication_status(process_id: int) -> str:
+    """
+    Show where a process revision stands on the way to publication.
+
+    Returns the revision's lifecycle state, the open publication attempt if
+    any, each rung (validated, tested, example) with the reason an unmet rung
+    is unmet, the immutable publication once published, and the deprecation
+    once deprecated. The rungs are null until reserve_process_publication has
+    opened an attempt. Use the unmet rung's reason to tell the user what to do
+    next. Writes nothing.
+
+    Requires write permission on the process and Foundry Connect 2.29.1 or
+    later.
+    """
+    return _git_call("GET", f"/api/v1/process/{process_id}/publication/status",
+                     f"reading publication status of process {process_id}")
+
+
+@mcp.tool()
+def validate_process_revision(process_id: int) -> str:
+    """
+    Validate a process revision's contract and record the result as evidence.
+
+    Changes nothing about the process itself; it only records the validation
+    result, which the validated rung reads. Run it again after any edit.
+
+    Requires write permission on the process and Foundry Connect 2.29.1 or
+    later.
+    """
+    return _git_call("POST", f"/api/v1/process/{process_id}/validate",
+                     f"validating process {process_id}", {})
+
+
+@mcp.tool()
+def reserve_process_publication(process_id: int, image: str = None) -> str:
+    """
+    Start publication: reserve the container digest and open a publication
+    attempt for this revision.
+
+    `image` overrides the container image to reserve; by default the process's
+    own image is used. The image's registry must be reachable from the server,
+    or the reservation is refused. Nothing is committed to the repository.
+
+    Requires write permission on the process, a git connection, and Foundry
+    Connect 2.29.1 or later.
+    """
+    payload = {}
+    if image is not None:
+        payload["image"] = image
+    return _git_call("POST", f"/api/v1/process/{process_id}/publication/reserve",
+                     f"reserving publication of process {process_id}", payload)
+
+
+@mcp.tool()
+def capture_process_example(process_id: int, run_id: int) -> str:
+    """
+    Capture an accepted test run as this revision's example.
+
+    `run_id` is a test run of this revision that was compared and accepted.
+    The example manifest and its report are generated now and stored with the
+    revision; publishing commits them under examples/. A later edit to the
+    process leaves the example in place but no longer counts it, so capture
+    again after editing.
+
+    Requires write permission on the process and Foundry Connect 2.29.1 or
+    later.
+    """
+    return _git_call("POST", f"/api/v1/process/{process_id}/example",
+                     f"capturing an example for process {process_id}", {"runId": run_id})
+
+
+@mcp.tool()
+def get_process_example(process_id: int, include_report: bool = False) -> str:
+    """
+    Read this revision's current example: when it was captured, its manifest
+    and the generator version.
+
+    The generated HTML report is large and is left out unless
+    `include_report` is true; the answer then says `reportOmitted: true`.
+    Refused with 404 when the revision has no example.
+
+    Requires write permission on the process and Foundry Connect 2.29.1 or
+    later.
+    """
+    example = _git_request("GET", f"/api/v1/process/{process_id}/example",
+                           f"reading the example of process {process_id}")
+    if not include_report and isinstance(example, dict) and "reportHtml" in example:
+        example = {k: v for k, v in example.items() if k != "reportHtml"}
+        example["reportOmitted"] = True
+    return json.dumps(example, indent=2)
+
+
+@mcp.tool()
+def publish_process_revision(process_id: int, confirm_publish: bool) -> str:
+    """
+    Publish a ready revision: commit it to its connected repository once and
+    record it as the immutable published revision.
+
+    WARNING: This is permanent and cannot be undone. A published revision can
+    never be edited or republished; a change means a new revision. Show the
+    user the revision and its publication status, ask them to confirm, and set
+    `confirm_publish` to true only after they agree. Any other value refuses
+    the call and nothing is sent to the server.
+
+    The server refuses with 409 a revision that has not met every rung or is
+    already published, and with 404 a process with no git connection.
+
+    Requires write permission on the process and Foundry Connect 2.29.1 or
+    later.
+    """
+    if confirm_publish is not True:
+        raise ToolError(json.dumps({
+            "error": "confirm_publish must be true. Publishing is permanent: show the user "
+                     "the revision and publish only after they agree."
+        }))
+    return _git_call("POST", f"/api/v1/process/{process_id}/publication/publish",
+                     f"publishing process {process_id}", {})
+
+
+@mcp.tool()
+def deprecate_process_revision(
+    process_id: int,
+    reason: str,
+    confirm_deprecate: bool,
+    successor_process_id: int = None,
+) -> str:
+    """
+    Deprecate a published revision: mark it as no longer recommended, with a
+    reason and optionally the revision to use instead.
+
+    WARNING: This is not reversible and cannot be undone. The revision stays
+    published and runnable, and pipelines that use it keep working, but it is
+    shown as deprecated everywhere. Ask the user to confirm, and set
+    `confirm_deprecate` to true only after they agree. Any other value refuses
+    the call and nothing is sent to the server.
+
+    `reason` is 1 to 500 characters. `successor_process_id` must be another
+    revision of the same process; it does not have to be published.
+    Deprecating an already deprecated revision keeps the first reason.
+
+    Requires write permission on the process and Foundry Connect 2.29.1 or
+    later.
+    """
+    if confirm_deprecate is not True:
+        raise ToolError(json.dumps({
+            "error": "confirm_deprecate must be true. Deprecation cannot be undone: "
+                     "deprecate only after the user agrees."
+        }))
+    payload = {"reason": reason}
+    if successor_process_id is not None:
+        payload["successorProcessId"] = successor_process_id
+    return _git_call("POST", f"/api/v1/process/{process_id}/publication/deprecate",
+                     f"deprecating process {process_id}", payload)
 
 
 # ============================================================================
