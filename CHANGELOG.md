@@ -12,6 +12,16 @@
   validated and sent unchanged. `hpc_app_launch` now treats 0 as omitted too.
 
 ### Added
+- **Process publication tools**: seven tools take a process revision to
+  publication from the assistant. `get_process_publication_status` shows the
+  state and the unmet requirement with its reason; `validate_process_revision`,
+  `reserve_process_publication` and `capture_process_example` climb the
+  requirements; `get_process_example` reads the example and leaves its HTML
+  report out unless `include_report` is true; `publish_process_revision`
+  publishes permanently and `deprecate_process_revision` retires a published
+  revision. The last two send nothing unless `confirm_publish` or
+  `confirm_deprecate` is true. A refusal is raised with the server's message
+  and status. Needs Foundry Connect 2.29.1 or later.
 - **`notebook_open` opens the notebook and starts on an explicit request**: when
   the person's own message asks to start or open a notebook, the assistant
   passes `confirmed=true` at the default size without asking, opens `open_link`
