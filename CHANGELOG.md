@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- **Script asset tools report the server's reason**: `list_process_script_assets`,
+  `put_process_script_asset` and `delete_process_script_asset` now fail the way
+  the publication tools do. A refusal, such as an edit to a published revision,
+  carries the server's message and status instead of a generic HTTP error text.
+  These tools now raise an error rather than returning an error object.
 - **`notebook_open` and `hpc_app_launch` use the app's own size**: a size left
   at 0 (omitted) is no longer filled with 1 CPU, 4096 MB and 60 minutes. It is
   left out of the launch request, so the server uses the app's declared size,
