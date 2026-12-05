@@ -9259,18 +9259,8 @@ def list_process_script_assets(process_id: str) -> str:
     Returns each asset's path, contents, whether it is executable, and a digest of
     its contents.
     """
-    try:
-        via_client = get_client()
-        logger.info(f"Listing script assets for process {process_id}")
-
-        result = via_client.call(
-            method="GET",
-            endpoint=f"/api/v1/process/{process_id}/script-assets",
-        )
-        return json.dumps(result, indent=2)
-    except Exception as e:
-        logger.error(f"Error listing script assets for process {process_id}: {e}")
-        return json.dumps({"error": str(e)})
+    return _git_call("GET", f"/api/v1/process/{process_id}/script-assets",
+                     f"listing script assets for process {process_id}")
 
 
 @mcp.tool()
@@ -9293,19 +9283,9 @@ def put_process_script_asset(
     evidence gathered against the old content as stale. It is refused outright on a
     published revision; create a new revision instead.
     """
-    try:
-        via_client = get_client()
-        logger.info(f"Writing script asset {path} on process {process_id}")
-
-        result = via_client.call(
-            method="PUT",
-            endpoint=f"/api/v1/process/{process_id}/script-assets",
-            data={"path": path, "contents": contents, "executable": executable},
-        )
-        return json.dumps(result, indent=2)
-    except Exception as e:
-        logger.error(f"Error writing script asset on process {process_id}: {e}")
-        return json.dumps({"error": str(e)})
+    return _git_call("PUT", f"/api/v1/process/{process_id}/script-assets",
+                     f"writing script asset {path} on process {process_id}",
+                     {"path": path, "contents": contents, "executable": executable})
 
 
 @mcp.tool()
@@ -9317,19 +9297,9 @@ def delete_process_script_asset(process_id: str, path: str) -> str:
     revision to draft, regenerates its contract, and marks evidence gathered
     against the old content as stale. Refused on a published revision.
     """
-    try:
-        via_client = get_client()
-        logger.info(f"Deleting script asset {path} from process {process_id}")
-
-        result = via_client.call(
-            method="DELETE",
-            endpoint=f"/api/v1/process/{process_id}/script-assets",
-            data={"path": path},
-        )
-        return json.dumps(result, indent=2)
-    except Exception as e:
-        logger.error(f"Error deleting script asset from process {process_id}: {e}")
-        return json.dumps({"error": str(e)})
+    return _git_call("DELETE", f"/api/v1/process/{process_id}/script-assets",
+                     f"deleting script asset {path} from process {process_id}",
+                     {"path": path})
 
 
 # ============================================================================

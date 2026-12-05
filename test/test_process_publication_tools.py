@@ -208,3 +208,24 @@ def test_a_refusal_carries_the_server_message_and_status(tool, kwargs):
             _run(tool, client, **kwargs)
     detail = json.loads(str(raised.value))
     assert detail == {"error": message, "status": 409}
+
+
+@pytest.mark.parametrize(
+    "tool,kwargs",
+    [
+        (server.list_process_script_assets, {"process_id": "7"}),
+        (server.put_process_script_asset,
+         {"process_id": "7", "path": "run.sh", "contents": "echo hi"}),
+        (server.delete_process_script_asset, {"process_id": "7", "path": "run.sh"}),
+    ],
+)
+def test_a_script_asset_refusal_carries_the_server_message_and_status(tool, kwargs):
+    # These tools used to report the SDK's generic error text for a refusal, so
+    # the server's reason for a frozen revision never reached the caller.
+    message = "This revision is already published and cannot be changed"
+    client, response = _sdk_client_answering(409, {"message": message})
+    with patch("viafoundry.client.requests.request", return_value=response):
+        with pytest.raises(ToolError) as raised:
+            _run(tool, client, **kwargs)
+    detail = json.loads(str(raised.value))
+    assert detail == {"error": message, "status": 409}
