@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Fixed
+- **Script asset tools keep the server's refusal**: `put_process_script_asset`,
+  `delete_process_script_asset` and `list_process_script_assets` now return the
+  server's reason and status when it refuses (for example, a published revision
+  cannot be changed), instead of a generic "Unexpected HTTP error".
 - **`notebook_open` and `hpc_app_launch` use the app's own size**: a size left
   at 0 (omitted) is no longer filled with 1 CPU, 4096 MB and 60 minutes. It is
   left out of the launch request, so the server uses the app's declared size,

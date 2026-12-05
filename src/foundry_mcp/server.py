@@ -9270,7 +9270,7 @@ def list_process_script_assets(process_id: str) -> str:
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error(f"Error listing script assets for process {process_id}: {e}")
-        return json.dumps({"error": str(e)})
+        return json.dumps(_server_refusal(e) or {"error": str(e)})
 
 
 @mcp.tool()
@@ -9305,7 +9305,7 @@ def put_process_script_asset(
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error(f"Error writing script asset on process {process_id}: {e}")
-        return json.dumps({"error": str(e)})
+        return json.dumps(_server_refusal(e) or {"error": str(e)})
 
 
 @mcp.tool()
@@ -9329,7 +9329,7 @@ def delete_process_script_asset(process_id: str, path: str) -> str:
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error(f"Error deleting script asset from process {process_id}: {e}")
-        return json.dumps({"error": str(e)})
+        return json.dumps(_server_refusal(e) or {"error": str(e)})
 
 
 # ============================================================================
