@@ -183,33 +183,77 @@ def _bounded(value, name: str) -> int:
 
 
 def _optional_size(value, name: str) -> Optional[int]:
-    """None for 0 (omitted, so the server picks the size), else a validated positive number."""
-    if isinstance(value, int) and not isinstance(value, bool) and value == 0:
+    """None for None or 0 (omitted, so the server picks the size), else a validated positive number."""
+    if value is None or (isinstance(value, int) and not isinstance(value, bool) and value == 0):
         return None
     return _bounded(value, name)
+
+
+def _size_name(size) -> str:
+    if size is None:
+        return ""
+    if not isinstance(size, str):
+        _fail("size must be a size name, such as small.", "invalid_argument")
+    return size.strip()
+
+
+def _check_arguments(size, cpus, memory_mb, wall_minutes) -> str:
+    """Validates the size and the numbers before any request; returns the size name."""
+    name = _size_name(size)
+    given_cpus = _optional_size(cpus, "cpus")
+    given_memory = _optional_size(memory_mb, "memory_mb")
+    _optional_size(wall_minutes, "wall_minutes")
+    if name and (given_cpus is not None or given_memory is not None):
+        _fail(
+            "Give a size, or cpus and memory_mb, not both. wall_minutes may go with a size.",
+            "invalid_argument",
+        )
+    return name
 
 
 def launch(
     call: Call,
     web_base: str,
+    caller: str,
     app: str,
     run_environment_id: int,
     data_roots,
-    cpus: int,
-    memory_mb: int,
-    wall_minutes: int,
+    size,
+    cpus,
+    memory_mb,
+    wall_minutes,
+    confirmed: bool = False,
 ) -> str:
-    # Reject a bad number or root before any request is sent.
+    # Reject a bad number, size or root before any request is sent.
     _data_root_requests(data_roots)
-    _optional_size(cpus, "cpus")
-    _optional_size(memory_mb, "memory_mb")
-    _optional_size(wall_minutes, "wall_minutes")
+    _check_arguments(size, cpus, memory_mb, wall_minutes)
     created = _create_launch(
-        call, _read_options(call), app, run_environment_id, data_roots, cpus, memory_mb, wall_minutes
+        call,
+        web_base,
+        caller,
+        _read_options(call),
+        app,
+        run_environment_id,
+        data_roots,
+        size,
+        cpus,
+        memory_mb,
+        wall_minutes,
+        confirmed,
+        "hpc_app_launch",
     )
     if isinstance(created, _NeedsChoice):
         return json.dumps(created.answer, indent=2)
-    return json.dumps(_launch_answer(created.launch, web_base), indent=2)
+    if isinstance(created, _Ask):
+        return json.dumps(created.answer, indent=2)
+    answer = _launch_answer(created.launch, web_base)
+    answer.update(_launched_cost(created.plan))
+    if created.plan.within_budget:
+        answer["next_step"] = (
+            f"{answer['next_step']} Tell the person what was launched and that it uses at most "
+            f"{_hours(created.plan.cpu_hours)} CPU hours, inside their saved launch budget."
+        )
+    return json.dumps(answer, indent=2)
 
 
 def _read_options(call: Call) -> dict:
@@ -225,9 +269,231 @@ class _NeedsChoice:
 
 
 class _Created:
-    def __init__(self, launch, chosen: dict):
+    def __init__(self, launch, chosen: dict, plan=None):
         self.launch = launch
         self.chosen = chosen
+        self.plan = plan
+
+
+class _Ask:
+    """Nothing was launched: the person must confirm first (needs_confirmation)."""
+
+    def __init__(self, answer: dict):
+        self.answer = answer
+
+
+# ---------------------------------------------------------------- sizes and the approval budget
+
+# The size names each caller last stated, so "another one" keeps the size. Only a size the
+# caller named is remembered, never one picked by default. Keyed by caller_key.
+_LAST_SIZE: dict = {}
+
+_DEFAULT_SIZE = "small"
+
+
+class _Plan:
+    """What one launch asks for: the body's size fields, the numbers, the cost and the budget verdict."""
+
+    def __init__(self, fields, size, cpus, memory_mb, wall_minutes, within_budget, budget, stated):
+        self.fields = fields
+        self.size = size
+        self.cpus = cpus
+        self.memory_mb = memory_mb
+        self.wall_minutes = wall_minutes
+        self.cpu_hours = round(cpus * wall_minutes / 60, 2) if cpus and wall_minutes else None
+        self.within_budget = within_budget
+        self.budget = budget
+        self.stated = stated
+
+
+def _sizes_for(environment: dict, app_row: dict) -> Optional[list]:
+    """(name, numbers) for each size this environment offers the app, or None when it offers none.
+
+    None means a server that predates sizes, or one that lists none (its caps are not known).
+    """
+    presets = environment.get("presets")
+    if not isinstance(presets, list) or not presets:
+        return None
+    kind = str(app_row.get("kind", "")).lower()
+    sizes = []
+    for preset in presets:
+        if not isinstance(preset, dict) or not isinstance(preset.get("name"), str):
+            continue
+        if preset.get("appKind") not in (None, kind):
+            continue
+        row = next(
+            (r for r in preset.get("perApp") or [] if isinstance(r, dict) and r.get("appId") == app_row.get("appId")),
+            None,
+        )
+        if row is not None:
+            sizes.append((preset["name"], row))
+    return sizes
+
+
+def _budget_of(environment: dict) -> Optional[dict]:
+    budget = environment.get("budget")
+    return budget if isinstance(budget, dict) else None
+
+
+def _number(value) -> Optional[float]:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _budget_covers(budget: Optional[dict], cpu_hours) -> bool:
+    """True when the saved budget covers these CPU hours now. No budget, or both limits empty, never does."""
+    if budget is None or cpu_hours is None:
+        return False
+    per_launch = _number(budget.get("perLaunchCpuHours"))
+    per_day = _number(budget.get("perDayCpuHours"))
+    if per_launch is None and per_day is None:
+        return False
+    slack = 1e-9
+    if per_launch is not None and cpu_hours > per_launch + slack:
+        return False
+    used = _number(budget.get("usedTodayCpuHours")) or 0
+    if per_day is not None and used + cpu_hours > per_day + slack:
+        return False
+    return True
+
+
+def _plan_launch(environment: dict, app_row: dict, caller: str, size, cpus, memory_mb, wall_minutes) -> _Plan:
+    """The size and numbers this launch sends, and whether the saved budget covers it. Sends nothing."""
+    name = _check_arguments(size, cpus, memory_mb, wall_minutes)
+    cpus = _optional_size(cpus, "cpus")
+    memory_mb = _optional_size(memory_mb, "memory_mb")
+    wall_minutes = _optional_size(wall_minutes, "wall_minutes")
+    sizes = _sizes_for(environment, app_row)
+    budget = _budget_of(environment)
+    stated = bool(name)
+
+    if name and sizes is None:
+        _fail(
+            "This run environment offers no named sizes. Give cpus, memory_mb and wall_minutes "
+            "instead, or leave them out for the app's default.",
+            "sizes_not_offered",
+        )
+    if not name and cpus is None and memory_mb is None and sizes:
+        # No size and no numbers: the size the person last named, else small. Never invented numbers.
+        names = [n for n, _ in sizes]
+        remembered = _LAST_SIZE.get(caller)
+        name = remembered if remembered in names else (_DEFAULT_SIZE if _DEFAULT_SIZE in names else "")
+
+    if name:
+        match = next(((n, row) for n, row in sizes if n.lower() == name.lower()), None)
+        if match is None:
+            _fail(
+                f"No size named {name} for this app on this run environment.",
+                "invalid_argument",
+                sizes=[n for n, _ in sizes],
+            )
+        name, row = match
+        fields = {"preset": name}
+        wall = row.get("wallMinutes")
+        if wall_minutes is None:
+            within = row.get("withinBudget") is True
+        else:
+            fields["wallMinutes"] = wall_minutes
+            wall = wall_minutes
+            cost = round(row.get("cpus", 0) * wall_minutes / 60, 2)
+            within = row.get("launchable") is not False and _budget_covers(budget, cost)
+        return _Plan(fields, name, row.get("cpus"), row.get("memoryMb"), wall, within, budget, stated)
+
+    fields = {}
+    for key, value in (("cpus", cpus), ("memoryMb", memory_mb), ("wallMinutes", wall_minutes)):
+        if value is not None:
+            fields[key] = value
+    effective_cpus = _effective_size(cpus, app_row.get("appCpus"), _DEFAULT_CPUS)
+    effective_memory = _effective_size(memory_mb, app_row.get("appMemoryMb"), _DEFAULT_MEMORY_MB)
+    effective_wall = _effective_size(wall_minutes, app_row.get("appWallMinutes"), _DEFAULT_WALL_MINUTES)
+    # The cost is known only when the caller gave both numbers it depends on; a number the server
+    # fills in could be larger, so the budget is never claimed on a guess.
+    known = cpus is not None and wall_minutes is not None
+    within = known and _budget_covers(budget, round(cpus * wall_minutes / 60, 2))
+    return _Plan(fields, None, effective_cpus, effective_memory, effective_wall, within, budget, False)
+
+
+def _launch_preferences_link(web_base: str) -> str:
+    return f"{web_base}/settings/launch-preferences"
+
+
+def _hours(value) -> str:
+    return f"{value:g}" if isinstance(value, (int, float)) else str(value)
+
+
+def _budget_sentence(plan: _Plan) -> str:
+    """Why the saved budget does not cover this launch, in the person's words."""
+    budget = plan.budget
+    per_launch = _number(budget.get("perLaunchCpuHours")) if budget else None
+    per_day = _number(budget.get("perDayCpuHours")) if budget else None
+    if per_launch is None and per_day is None:
+        return (
+            "No launch budget is saved, so ask. The person can save one on their Launch Preferences "
+            "page (launch_preferences) so launches inside it skip this question; only the person, "
+            "signed in in a browser, can set it, and you cannot set it."
+        )
+    hours = plan.cpu_hours
+    reasons = []
+    if per_launch is not None and hours is not None and hours > per_launch:
+        reasons.append(f"above your {_hours(per_launch)} CPU hour approval per launch")
+    used = _number(budget.get("usedTodayCpuHours")) or 0
+    if per_day is not None and hours is not None and used + hours > per_day:
+        reasons.append(
+            f"past your {_hours(per_day)} CPU hours a day approval ({_hours(used)} used in the last 24 hours)"
+        )
+    if not reasons:
+        reasons.append("not covered by your saved launch budget")
+    return f"Say it is {' and '.join(reasons)}."
+
+
+def _needs_confirmation_answer(plan: _Plan, chosen: dict, kind: str, web_base: str, tool: str, why: str = "") -> dict:
+    """The answer when the person must confirm a new launch first. Nothing was sent."""
+    hours = plan.cpu_hours
+    size_words = f"{plan.size} size, " if plan.size else ""
+    again = f"call {tool} again with the same values and confirmed=true"
+    lead = why or "Nothing was launched. "
+    ask = "Ask the person once"
+    if tool == "notebook_open":
+        # The person's own request to open a notebook is the confirmation (unchanged rule).
+        lead += (
+            "If the person's own message asked to start or open a notebook and named no resources "
+            f"above these values, that is the confirmation: {again} now. Otherwise "
+        )
+        ask = "ask the person once"
+    answer = {
+        "state": "needs_confirmation",
+        "app": kind,
+        "run_environment_id": chosen.get("profileClusterId"),
+        "run_environment": chosen.get("name"),
+    }
+    if plan.size:
+        answer["size"] = plan.size
+    answer.update(
+        {
+            "cpus": plan.cpus,
+            "memory_mb": plan.memory_mb,
+            "wall_minutes": plan.wall_minutes,
+            "cpu_hours_at_most": hours,
+            "launch_preferences": _launch_preferences_link(web_base),
+            "next_step": (
+                f"{lead}{ask}, in plain words with the cost: launch "
+                f"{kind} on {chosen.get('name')}, {size_words}at most {_hours(hours)} CPU hours. "
+                f"{_budget_sentence(plan)} When they agree, {again}."
+            ),
+        }
+    )
+    return answer
+
+
+def _launched_cost(plan: Optional[_Plan]) -> dict:
+    if plan is None:
+        return {}
+    out = {}
+    if plan.size:
+        out["size"] = plan.size
+    out["cpu_hours_at_most"] = plan.cpu_hours
+    if plan.within_budget:
+        out["approved_by"] = "budget"
+    return out
 
 
 def _choose_environment(options: dict, run_environment_id: int):
@@ -268,33 +534,32 @@ def _find_app_row(apps: list, wanted_app: str) -> Optional[dict]:
 
 def _create_launch(
     call: Call,
+    web_base: str,
+    caller: str,
     options: dict,
     app: str,
     run_environment_id: int,
     data_roots,
-    cpus: int,
-    memory_mb: int,
-    wall_minutes: int,
+    size,
+    cpus,
+    memory_mb,
+    wall_minutes,
+    confirmed: bool,
+    tool: str,
 ):
-    """The one launch path: validates, picks the environment and app, and POSTs.
+    """The one launch path: validates, picks the environment, app and size, and POSTs.
 
     Shared by hpc_app_launch and notebook_open. Returns _NeedsChoice when the person must
-    pick a run environment, else _Created with the server's launch.
+    pick a run environment, _Ask when the person must confirm first (nothing is sent), else
+    _Created with the server's launch.
+
+    A launch the saved budget covers is sent with approvedBy "budget" and needs no
+    confirmation; any other launch needs confirmed and is sent with no approval claim.
     """
     wanted_app = (app or "marimo").strip().lower()
     roots = _data_root_requests(data_roots)
+    _check_arguments(size, cpus, memory_mb, wall_minutes)
     body = {"dataRoots": roots}
-    # A size left at 0 stays out of the body: the server then uses the app's own declared
-    # size, else its kind default. An explicit value is sent unchanged (the server refuses
-    # one below the app's minimum, it never raises it).
-    for key, value, name in (
-        ("cpus", cpus, "cpus"),
-        ("memoryMb", memory_mb, "memory_mb"),
-        ("wallMinutes", wall_minutes, "wall_minutes"),
-    ):
-        size = _optional_size(value, name)
-        if size is not None:
-            body[key] = size
 
     apps = options.get("apps") or []
 
@@ -310,6 +575,17 @@ def _create_launch(
             apps=apps,
         )
 
+    # A size, or the numbers given. A number left out stays out of the body: the server then
+    # uses the app's own declared size, else its kind default. An explicit value is sent
+    # unchanged (the server refuses one below the app's minimum, it never raises it).
+    plan = _plan_launch(chosen, app_row, caller, size, cpus, memory_mb, wall_minutes)
+    kind = str(app_row.get("kind") or wanted_app).lower()
+    if not plan.within_budget and not confirmed:
+        return _Ask(_needs_confirmation_answer(plan, chosen, kind, web_base, tool))
+
+    body.update(plan.fields)
+    if plan.within_budget:
+        body["approvedBy"] = "budget"
     body["appId"] = app_row["appId"]
     body["profileClusterId"] = chosen["profileClusterId"]
     # Not retried: a launch has no key, so a retry could start a second job.
@@ -320,15 +596,46 @@ def _create_launch(
         data=body,
         may_have_arrived=_LAUNCH_MAY_EXIST,
     )
+    reason = None
     if status not in (200, 201):
         _outcome_unknown(created, status, _LAUNCH_MAY_EXIST)
-        extra = {}
         reason = created.get("reason") if isinstance(created, dict) else None
+    if reason == "over_approval_budget" and plan.within_budget and confirmed:
+        # The budget changed since the options were read, but the person already said yes.
+        # The refusal is definite (nothing launched), so send it once more with no claim.
+        plan.within_budget = False
+        body = {k: v for k, v in body.items() if k != "approvedBy"}
+        status, created = _request(
+            call,
+            "POST",
+            LAUNCHES,
+            data=body,
+            may_have_arrived=_LAUNCH_MAY_EXIST,
+        )
+    if status not in (200, 201):
+        _outcome_unknown(created, status, _LAUNCH_MAY_EXIST)
+        reason = created.get("reason") if isinstance(created, dict) else None
+        if reason == "over_approval_budget" and plan.within_budget:
+            # The budget changed since the options were read: ask instead, nothing launched.
+            plan.within_budget = False
+            return _Ask(
+                _needs_confirmation_answer(
+                    plan,
+                    chosen,
+                    kind,
+                    web_base,
+                    tool,
+                    "The saved launch budget no longer covers this launch, so nothing was launched. ",
+                )
+            )
+        extra = {}
         if reason == "resources_exceed_caps" and isinstance(chosen.get("limits"), dict):
             # Hand the environment's limits back so the request can be lowered to fit.
             extra["limits"] = chosen["limits"]
         _refused(created, status, "launch_refused", "The app could not be launched.", **extra)
-    return _Created(created, chosen)
+    if plan.stated:
+        _LAST_SIZE[caller] = plan.size
+    return _Created(created, chosen, plan)
 
 
 def _launch_rows(call: Call) -> list:
@@ -735,6 +1042,7 @@ _LAST_NOTEBOOK: dict = {}
 
 def forget_notebooks() -> None:
     _LAST_NOTEBOOK.clear()
+    _LAST_SIZE.clear()
 
 
 def caller_key(hostname, auth) -> str:
@@ -844,53 +1152,18 @@ def _effective_size(explicit, declared, fallback: int) -> int:
     return fallback
 
 
-def _needs_confirmation(options: dict, kind: str, run_environment_id: int, cpus: int, memory_mb: int, wall_minutes: int) -> str:
-    """The answer when nothing is reusable and the call did not confirm a new launch. Sends nothing."""
-    chosen = _choose_environment(options, run_environment_id)
-    if isinstance(chosen, _NeedsChoice):
-        return json.dumps({"state": "needs_choice", **chosen.answer}, indent=2)
-    _optional_size(cpus, "cpus")
-    _optional_size(memory_mb, "memory_mb")
-    _optional_size(wall_minutes, "wall_minutes")
-    app_row = _find_app_row(options.get("apps") or [], kind) or {}
-    cpus = _effective_size(cpus, app_row.get("appCpus"), _DEFAULT_CPUS)
-    memory_mb = _effective_size(memory_mb, app_row.get("appMemoryMb"), _DEFAULT_MEMORY_MB)
-    wall_minutes = _effective_size(wall_minutes, app_row.get("appWallMinutes"), _DEFAULT_WALL_MINUTES)
-    hours = round(cpus * wall_minutes / 60, 2)
-    return json.dumps(
-        {
-            "state": "needs_confirmation",
-            "app": kind,
-            "run_environment_id": chosen.get("profileClusterId"),
-            "run_environment": chosen.get("name"),
-            "cpus": cpus,
-            "memory_mb": memory_mb,
-            "wall_minutes": wall_minutes,
-            "cpu_hours_at_most": hours,
-            "next_step": (
-                f"no {kind} launch is running and nothing was launched. A new one uses up to {hours} CPU "
-                f"hours on {chosen.get('name')}. If the person's own message asked to start or open a "
-                "notebook and named no resources above these values, that is the confirmation: call "
-                "notebook_open again now with the same values and confirmed=true. Otherwise ask the "
-                "person to confirm the run environment, cpus, memory and minutes first, then call "
-                "notebook_open again with the same values and confirmed=true."
-            ),
-        },
-        indent=2,
-    )
-
-
 def notebook_open(
     call: Call,
     web_base: str,
     caller: str,
     app: str,
-    cpus: int,
-    memory_mb: int,
-    wall_minutes: int,
+    cpus,
+    memory_mb,
+    wall_minutes,
     run_environment_id: int,
     data_roots,
     confirmed: bool = False,
+    size="",
 ) -> str:
     kind = (app or "marimo").strip().lower()
     if kind in UNSUPPORTED_KINDS:
@@ -900,26 +1173,23 @@ def notebook_open(
     rows = _launch_rows(call)
     launch = _reusable(rows, options, kind, run_environment_id or 0)
     reused = launch is not None
+    plan = None
     if launch is None:
-        if not confirmed:
-            return _needs_confirmation(
-                options,
-                kind,
-                run_environment_id,
-                cpus,
-                memory_mb,
-                wall_minutes,
-            )
         try:
             created = _create_launch(
                 call,
+                web_base,
+                caller,
                 options,
                 kind,
                 run_environment_id,
                 data_roots,
+                size,
                 cpus,
                 memory_mb,
                 wall_minutes,
+                confirmed,
+                "notebook_open",
             )
         except ToolError as e:
             try:
@@ -931,12 +1201,22 @@ def notebook_open(
             raise
         if isinstance(created, _NeedsChoice):
             return json.dumps({"state": "needs_choice", **created.answer}, indent=2)
+        if isinstance(created, _Ask):
+            return json.dumps(created.answer, indent=2)
+        plan = created.plan
         launch = _scrub(created.launch if isinstance(created.launch, dict) else {})
 
     launch = _wait_until_running(call, launch)
     if launch.get("state") in _LIVE_STATES:
         _LAST_NOTEBOOK[caller] = (launch.get("launchId"), kind)
-    return json.dumps(_notebook_block(launch, options, web_base, kind, reused), indent=2)
+    block = _notebook_block(launch, options, web_base, kind, reused)
+    if plan is not None and plan.within_budget:
+        block.update(_launched_cost(plan))
+        block["next_step"] = (
+            f"{block.get('next_step', '')} Tell the person it uses at most {_hours(plan.cpu_hours)} CPU hours, "
+            "inside their saved launch budget, so it was not asked."
+        ).strip()
+    return json.dumps(block, indent=2)
 
 
 def _candidate(row: dict, options: dict) -> dict:
