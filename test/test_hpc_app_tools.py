@@ -198,11 +198,11 @@ def test_launch_refused_over_the_limits_hands_back_the_environments_limits(via_c
     options = {"environments": [dict(ONE_ENV["environments"][0], limits=LIMITS)], "apps": ONE_ENV["apps"]}
     refusal = {
         "reason": "resources_exceed_caps",
-        "detail": "500 minutes is above this run environment's Longest job limit of 240 minutes.",
+        "detail": "800 minutes is above this environment's cap of 720 minutes.",
     }
     http.side_effect = [_response(200, options), _response(409, refusal)]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch(confirmed=True, wall_minutes=500)
+        server.hpc_app_launch(confirmed=True, wall_minutes=800)
     body = json.loads(str(e.value))
     assert body["reason"] == "resources_exceed_caps"
     assert body["limits"] == LIMITS
@@ -218,9 +218,14 @@ def test_other_refusals_do_not_carry_limits(via_client, http):
 
 
 def test_launch_documents_the_limits():
-    doc = server.hpc_app_launch.__doc__
+    doc = " ".join(server.hpc_app_launch.__doc__.split())
     assert "limits" in doc and "maxJobWallMinutes" in doc and "maxWindowCpuMinutes" in doc
     assert "Longest job" in doc
+    assert "the only limits a launch is checked against" in doc
+    assert "never refuse an app launch" in doc
+    assert "does not use up the CPU window" in doc
+    assert "within maxJobWallMinutes" not in doc
+    assert "cpus x wall_minutes" not in doc
 
 
 def test_launch_keeps_the_servers_refusal_reason_and_detail(via_client, http):
