@@ -239,7 +239,7 @@ def test_over_the_day_budget_names_what_was_used(via_client, http):
 def test_no_saved_budget_points_to_the_launch_preferences_page(via_client, http):
     http.side_effect = [_response(200, _options())]
     answer = json.loads(server.hpc_app_launch())
-    assert answer["launch_preferences"] == f"{HOST}/profile/launch-preferences"
+    assert answer["launch_preferences"] == f"{HOST}/settings/launch-preferences"
     assert "only the person" in answer["next_step"]
 
 
@@ -277,6 +277,22 @@ def test_a_budget_refusal_at_launch_asks_instead_of_failing(via_client, http):
     assert answer["state"] == "needs_confirmation"
     assert "nothing was launched" in answer["next_step"]
     assert len(_posts(http)) == 1
+
+
+def test_a_budget_refusal_after_confirmation_launches_without_asking_again(via_client, http):
+    refused = {"reason": "over_approval_budget", "message": "Above the saved approval budget."}
+    http.side_effect = [
+        _response(200, _options(small_within=True, budget=BUDGET_10H)),
+        _response(409, refused),
+        _response(201, VIEW),
+    ]
+    answer = json.loads(server.hpc_app_launch(confirmed=True))
+    posts = _posts(http)
+    assert len(posts) == 2
+    assert posts[0].kwargs["json"]["approvedBy"] == "budget"
+    assert "approvedBy" not in posts[1].kwargs["json"]
+    assert answer.get("state") != "needs_confirmation"
+    assert "approved_by" not in answer
 
 
 # ---------------------------------------------------------------- a server without sizes

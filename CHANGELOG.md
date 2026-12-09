@@ -11,6 +11,8 @@
   goes ahead without asking and is recorded as approved by the budget; any
   other launch answers `needs_confirmation` with its CPU hours and the budget
   it is above. `hpc_app_launch` now needs `confirmed=true` for such a launch.
+  If the budget stops covering a launch the person already confirmed, it is
+  sent once more with no budget claim instead of asking again.
   No tool writes the budget: only the person, signed in in a browser, can.
   A server without sizes keeps working with numbers and a confirmation.
 

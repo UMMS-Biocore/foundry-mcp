@@ -413,7 +413,7 @@ def _plan_launch(environment: dict, app_row: dict, caller: str, size, cpus, memo
 
 
 def _launch_preferences_link(web_base: str) -> str:
-    return f"{web_base}/profile/launch-preferences"
+    return f"{web_base}/settings/launch-preferences"
 
 
 def _hours(value) -> str:
@@ -596,6 +596,22 @@ def _create_launch(
         data=body,
         may_have_arrived=_LAUNCH_MAY_EXIST,
     )
+    reason = None
+    if status not in (200, 201):
+        _outcome_unknown(created, status, _LAUNCH_MAY_EXIST)
+        reason = created.get("reason") if isinstance(created, dict) else None
+    if reason == "over_approval_budget" and plan.within_budget and confirmed:
+        # The budget changed since the options were read, but the person already said yes.
+        # The refusal is definite (nothing launched), so send it once more with no claim.
+        plan.within_budget = False
+        body = {k: v for k, v in body.items() if k != "approvedBy"}
+        status, created = _request(
+            call,
+            "POST",
+            LAUNCHES,
+            data=body,
+            may_have_arrived=_LAUNCH_MAY_EXIST,
+        )
     if status not in (200, 201):
         _outcome_unknown(created, status, _LAUNCH_MAY_EXIST)
         reason = created.get("reason") if isinstance(created, dict) else None
