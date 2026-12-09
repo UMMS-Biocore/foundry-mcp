@@ -8686,24 +8686,41 @@ def hpc_app_launch(
     app: str = "marimo",
     run_environment_id: int = 0,
     data_roots: list = [],
-    cpus: int = 0,
-    memory_mb: int = 0,
-    wall_minutes: int = 0,
+    size: str = "",
+    cpus: Optional[int] = None,
+    memory_mb: Optional[int] = None,
+    wall_minutes: Optional[int] = None,
+    confirmed: bool = False,
 ) -> str:
     """
     Launch an app (marimo by default) as a batch job on one of your cluster run
     environments. Answers with the launch, the mount map (each data root at
     /mnt/<name>) and the Foundry Connect link to the page where the person opens
-    it.
+    it. This LAUNCHES cluster compute (it consumes cluster time).
 
-    This LAUNCHES cluster compute (it consumes cluster time). Always confirm
-    the run environment, the data roots and the CPUs, memory and minutes with
-    the user before calling.
+    Size: pass size, a size name the run environment offers (small, medium,
+    large, or the owner's own names), or the numbers cpus and memory_mb, not
+    both (invalid_argument). wall_minutes may go with a size and replaces its
+    minutes. With no size and no numbers the tool uses the size the person last
+    named, else small; never invent numbers. A number left out (None or 0) is
+    not sent, so the server uses the app's own declared size, else its kind
+    default; a value you pass is refused when it is below the app's minimum.
+    A server that offers no sizes answers sizes_not_offered for a size: use
+    numbers there.
 
-    cpus, memory_mb and wall_minutes at 0 (the default) are left out of the
-    request, so the server uses the app's own declared size (its minimum when
-    it declares one), else its kind default. A value you pass is sent as it is
-    and is refused when it is below the app's minimum.
+    Confirmation and the launch budget: the person may save a launch budget
+    (CPU hours per launch and per day) on their Launch Preferences page. When
+    the server says the launch is within that budget (withinBudget), the tool
+    launches without asking and records approvedBy budget: afterwards tell the
+    person what was launched and its CPU hours. Otherwise nothing is sent and
+    the answer is state needs_confirmation with the cost as cpu_hours_at_most:
+    ask the person once, in plain words with the CPU hours, naming the budget
+    it is above ("above your 2 CPU hour approval per launch"), then call again
+    with the same values and confirmed=true. Never pass confirmed=true unless
+    the person agreed. No tool writes the budget, and you cannot set it: only
+    the person, signed in in a browser, can, so point them to the Launch
+    Preferences page (launch_preferences in the answer) when they want fewer
+    questions.
 
     With run_environment_id 0 and exactly one usable run environment, that one
     is used. With several, the answer has needs_choice and the list: ask the
@@ -8736,7 +8753,8 @@ def hpc_app_launch(
     apps: the user must reconnect Foundry Connect and tick "Run code in my cluster notebooks".
     """
     return _hpc_apps.launch(
-        _hpc_call, _web_base_url(), app, run_environment_id, data_roots, cpus, memory_mb, wall_minutes
+        _hpc_call, _web_base_url(), _hpc_caller(), app, run_environment_id, data_roots,
+        size, cpus, memory_mb, wall_minutes, confirmed,
     )
 
 
@@ -8754,6 +8772,7 @@ def notebook_open(
     run_environment_id: int = 0,
     data_roots: list = [],
     confirmed: bool = False,
+    size: str = "",
 ) -> str:
     """
     Open the person's notebook on the cluster: "open my notebook", "open a
@@ -8781,7 +8800,14 @@ def notebook_open(
     app's own default size is used (the app's own minimum when it declares one,
     else the kind default); the needs_confirmation answer shows those numbers.
     A value you pass is sent as it is and is refused when it is below the app's
-    minimum. Keep them within the run environment's limits (see hpc_app_launch). With several run environments
+    minimum. Keep them within the run environment's limits (see hpc_app_launch).
+    size takes a size name instead of cpus and memory_mb, with the same rules as
+    hpc_app_launch (no size and no numbers: the last named size, else small).
+    A new launch within the person's saved launch budget needs no confirmation:
+    it launches and the answer says so with its CPU hours; tell the person.
+    Otherwise needs_confirmation names the budget it is above. You cannot set
+    the budget: only the person, signed in in a browser, on their Launch
+    Preferences page. With several run environments
     and no run_environment_id the answer is needs_choice with the list: ask the
     person, then call again.
 
@@ -8804,7 +8830,7 @@ def notebook_open(
     """
     return _hpc_apps.notebook_open(
         _hpc_call, _web_base_url(), _hpc_caller(), app, cpus, memory_mb, wall_minutes,
-        run_environment_id, data_roots, confirmed,
+        run_environment_id, data_roots, confirmed, size,
     )
 
 

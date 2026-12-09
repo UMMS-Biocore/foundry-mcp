@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+- **Named launch sizes and the launch budget**: `hpc_app_launch` and
+  `notebook_open` take `size` (small, medium, large, or the environment
+  owner's own names) instead of `cpus` and `memory_mb`; `wall_minutes` may
+  go with a size. With no size and no numbers they use the size the person
+  last named, else small. A launch inside the person's saved launch budget
+  goes ahead without asking and is recorded as approved by the budget; any
+  other launch answers `needs_confirmation` with its CPU hours and the budget
+  it is above. `hpc_app_launch` now needs `confirmed=true` for such a launch.
+  No tool writes the budget: only the person, signed in in a browser, can.
+  A server without sizes keeps working with numbers and a confirmation.
+
 ### Fixed
 - **Script asset tools report the server's reason**: `list_process_script_assets`,
   `put_process_script_asset` and `delete_process_script_asset` now fail the way

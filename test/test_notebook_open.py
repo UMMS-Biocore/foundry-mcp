@@ -435,7 +435,7 @@ def test_app_execute_description_names_both_ways_to_allow_code():
 
 def test_launch_answer_has_a_next_step(via_client, http):
     http.side_effect = [_response(200, OPTIONS), _response(201, _view(state="requested"))]
-    out = json.loads(server.hpc_app_launch())
+    out = json.loads(server.hpc_app_launch(confirmed=True))
     assert "hpc_app_status" in out["next_step"]
 
 
@@ -493,7 +493,7 @@ def _assert_clean(text):
 def test_launch_status_list_and_stop_never_carry_a_login_secret(via_client, http):
     leaky = _view(**LEAKY)
     http.side_effect = [_response(200, OPTIONS), _response(201, leaky)]
-    _assert_clean(server.hpc_app_launch())
+    _assert_clean(server.hpc_app_launch(confirmed=True))
     http.side_effect = [_response(200, leaky)]
     _assert_clean(server.hpc_app_status(L1))
     http.side_effect = [_response(200, [leaky]), _response(200, OPTIONS)]

@@ -73,7 +73,7 @@ def _sent_body(call):
 
 def test_launch_uses_the_only_environment_and_posts_the_body(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(201, VIEW)]
-    out = json.loads(server.hpc_app_launch(data_roots=["scratch"], cpus=2, memory_mb=2048, wall_minutes=30))
+    out = json.loads(server.hpc_app_launch(confirmed=True, data_roots=["scratch"], cpus=2, memory_mb=2048, wall_minutes=30))
     assert _calls(http) == [
         ("GET", "/api/v1/hpc-app-launches/options"),
         ("POST", "/api/v1/hpc-app-launches"),
@@ -94,7 +94,7 @@ def test_launch_uses_the_only_environment_and_posts_the_body(via_client, http):
 
 def test_launch_sends_an_empty_data_roots_list_when_none_asked(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(201, VIEW)]
-    server.hpc_app_launch()
+    server.hpc_app_launch(confirmed=True)
     body = _sent_body(http.call_args_list[1])
     assert body["dataRoots"] == [] and "mounts" not in body
     # Omitted sizes stay out of the body so the server resolves them from the app.
@@ -103,7 +103,7 @@ def test_launch_sends_an_empty_data_roots_list_when_none_asked(via_client, http)
 
 def test_launch_sends_only_the_sizes_that_were_passed(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(201, VIEW)]
-    server.hpc_app_launch(cpus=4)
+    server.hpc_app_launch(confirmed=True, cpus=4)
     body = _sent_body(http.call_args_list[1])
     assert body["cpus"] == 4
     assert "memoryMb" not in body and "wallMinutes" not in body
@@ -112,13 +112,13 @@ def test_launch_sends_only_the_sizes_that_were_passed(via_client, http):
 def test_launch_passes_data_root_objects_through(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(201, VIEW)]
     root = {"name": "scratch", "mode": "rw", "subpath": "a/b"}
-    server.hpc_app_launch(data_roots=[root])
+    server.hpc_app_launch(confirmed=True, data_roots=[root])
     assert _sent_body(http.call_args_list[1])["dataRoots"] == [root]
 
 
 def test_launch_with_several_environments_returns_the_options_and_sends_nothing(via_client, http):
     http.side_effect = [_response(200, TWO_ENV)]
-    out = json.loads(server.hpc_app_launch())
+    out = json.loads(server.hpc_app_launch(confirmed=True))
     assert out["needs_choice"] == "run_environment_id"
     assert [e["profileClusterId"] for e in out["environments"]] == [7, 8]
     assert _calls(http) == [("GET", "/api/v1/hpc-app-launches/options")]
@@ -126,14 +126,14 @@ def test_launch_with_several_environments_returns_the_options_and_sends_nothing(
 
 def test_launch_with_a_chosen_environment(via_client, http):
     http.side_effect = [_response(200, TWO_ENV), _response(201, VIEW)]
-    server.hpc_app_launch(run_environment_id=8)
+    server.hpc_app_launch(confirmed=True, run_environment_id=8)
     assert _sent_body(http.call_args_list[1])["profileClusterId"] == 8
 
 
 def test_launch_refuses_an_environment_that_is_not_listed(via_client, http):
     http.side_effect = [_response(200, ONE_ENV)]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch(run_environment_id=99)
+        server.hpc_app_launch(confirmed=True, run_environment_id=99)
     assert json.loads(str(e.value))["reason"] == "run_environment_unavailable"
     assert len(http.call_args_list) == 1
 
@@ -141,7 +141,7 @@ def test_launch_refuses_an_environment_that_is_not_listed(via_client, http):
 def test_launch_with_no_environment(via_client, http):
     http.side_effect = [_response(200, {"environments": [], "apps": ONE_ENV["apps"]})]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch()
+        server.hpc_app_launch(confirmed=True)
     assert json.loads(str(e.value))["reason"] == "no_run_environment"
 
 
@@ -151,7 +151,7 @@ NOT_GRANTED = {"error": "execution_not_granted", "message": "x"}
 @pytest.mark.parametrize(
     "tool",
     [
-        lambda: server.hpc_app_launch(),
+        lambda: server.hpc_app_launch(confirmed=True),
         lambda: server.hpc_app_list(),
         lambda: server.hpc_app_status(LAUNCH),
         lambda: server.hpc_app_stop(LAUNCH),
@@ -170,7 +170,7 @@ def test_every_tool_names_the_reconnect_step_on_execution_not_granted(via_client
 def test_launch_names_the_reconnect_step_when_the_post_is_refused(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(403, NOT_GRANTED)]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch()
+        server.hpc_app_launch(confirmed=True)
     assert json.loads(str(e.value))["reason"] == "execution_not_granted"
     assert [c[0] for c in _calls(http)].count("POST") == 1
 
@@ -190,7 +190,7 @@ def test_launch_lists_the_limits_of_every_environment_it_offers(via_client, http
         "apps": TWO_ENV["apps"],
     }
     http.side_effect = [_response(200, with_limits)]
-    out = json.loads(server.hpc_app_launch())
+    out = json.loads(server.hpc_app_launch(confirmed=True))
     assert [e["limits"] for e in out["environments"]] == [LIMITS, LIMITS]
 
 
@@ -202,7 +202,7 @@ def test_launch_refused_over_the_limits_hands_back_the_environments_limits(via_c
     }
     http.side_effect = [_response(200, options), _response(409, refusal)]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch(wall_minutes=500)
+        server.hpc_app_launch(confirmed=True, wall_minutes=500)
     body = json.loads(str(e.value))
     assert body["reason"] == "resources_exceed_caps"
     assert body["limits"] == LIMITS
@@ -213,7 +213,7 @@ def test_other_refusals_do_not_carry_limits(via_client, http):
     options = {"environments": [dict(ONE_ENV["environments"][0], limits=LIMITS)], "apps": ONE_ENV["apps"]}
     http.side_effect = [_response(200, options), _response(400, {"reason": "data_root_unknown", "detail": "No."})]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch(data_roots=["nope"])
+        server.hpc_app_launch(confirmed=True, data_roots=["nope"])
     assert "limits" not in json.loads(str(e.value))
 
 
@@ -226,7 +226,7 @@ def test_launch_documents_the_limits():
 def test_launch_keeps_the_servers_refusal_reason_and_detail(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(400, {"reason": "data_root_unknown", "detail": "No data root named nope."})]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch(data_roots=["nope"])
+        server.hpc_app_launch(confirmed=True, data_roots=["nope"])
     body = json.loads(str(e.value))
     assert body["reason"] == "data_root_unknown" and body["error"] == "No data root named nope."
 
@@ -234,7 +234,7 @@ def test_launch_keeps_the_servers_refusal_reason_and_detail(via_client, http):
 def test_launch_is_not_retried_and_says_to_check_the_list(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), requests.ConnectionError("down")]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch()
+        server.hpc_app_launch(confirmed=True)
     assert "hpc_app_list" in json.loads(str(e.value))["error"]
     assert [c[0] for c in _calls(http)].count("POST") == 1
 
@@ -243,7 +243,7 @@ def test_launch_is_not_retried_and_says_to_check_the_list(via_client, http):
 def test_launch_gateway_answer_is_unknown_not_refused(via_client, http, status):
     http.side_effect = [_response(200, ONE_ENV), _response(status)]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch()
+        server.hpc_app_launch(confirmed=True)
     body = json.loads(str(e.value))
     assert body["reason"] == "outcome_unknown"
     assert "hpc_app_list" in body["error"]
@@ -253,14 +253,14 @@ def test_launch_gateway_answer_is_unknown_not_refused(via_client, http, status):
 def test_launch_server_error_with_a_reason_is_still_refused(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(500, {"reason": "submit_failed", "detail": "No."})]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch()
+        server.hpc_app_launch(confirmed=True)
     assert json.loads(str(e.value))["reason"] == "submit_failed"
 
 
 def test_launch_generic_server_error_body_is_unknown_not_refused(via_client, http):
     http.side_effect = [_response(200, ONE_ENV), _response(500, {"error": "Internal Server Error"})]
     with pytest.raises(ToolError) as e:
-        server.hpc_app_launch()
+        server.hpc_app_launch(confirmed=True)
     body = json.loads(str(e.value))
     assert body["reason"] == "outcome_unknown"
     assert "hpc_app_list" in body["error"]
@@ -278,14 +278,14 @@ def test_stop_generic_server_error_body_is_unknown_not_refused(via_client, http)
 
 def test_launch_rejects_a_bad_number_before_any_request(via_client, http):
     with pytest.raises(ToolError):
-        server.hpc_app_launch(cpus=-1)
+        server.hpc_app_launch(confirmed=True, cpus=-1)
     http.assert_not_called()
 
 
 @pytest.mark.parametrize("bad", [True, 1.5, "2", -3])
 def test_launch_still_refuses_a_non_positive_or_non_int_size(via_client, http, bad):
     with pytest.raises(ToolError):
-        server.hpc_app_launch(memory_mb=bad)
+        server.hpc_app_launch(confirmed=True, memory_mb=bad)
     http.assert_not_called()
 
 
