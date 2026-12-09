@@ -8728,21 +8728,23 @@ def hpc_app_launch(
     each is mounted read only unless you pass {"name": ..., "mode": "rw"}.
 
     Each run environment in that list carries `limits`: maxCpus, maxMemoryMb and
-    maxWallMinutes (the app caps), maxJobWallMinutes (its "Longest job" limit) and
-    maxWindowCpuMinutes (CPU minutes per window); null means not set. Read them
-    before you choose numbers, and keep wall_minutes within maxWallMinutes and
-    maxJobWallMinutes, cpus within maxCpus, memory_mb within maxMemoryMb, and
-    cpus x wall_minutes within maxWindowCpuMinutes. The app's default size is
-    only a default: pass a smaller wall_minutes when the environment's limit is
-    smaller. When
-    the answer lists environments (needs_choice or run_environment_unavailable)
-    read the limits there; a refusal with reason resources_exceed_caps returns
-    the chosen environment's limits as `limits`.
+    maxWallMinutes are the app caps, the only limits a launch is checked
+    against; null means not set. Keep wall_minutes within maxWallMinutes, cpus
+    within maxCpus and memory_mb within maxMemoryMb. The list also shows
+    maxJobWallMinutes (the workspace "Longest job" limit) and
+    maxWindowCpuMinutes (workspace CPU minutes per window) for information
+    only: they apply to workspace jobs, never refuse an app launch, and an app
+    launch does not use up the CPU window. An app launch still takes one of the
+    environment's live job slots. The app's default size is only a default:
+    pass a smaller wall_minutes when maxWallMinutes is smaller. When the answer
+    lists environments (needs_choice or run_environment_unavailable) read the
+    limits there; a refusal with reason resources_exceed_caps returns the
+    chosen environment's limits as `limits`.
 
-    If the launch is refused because the request is above the environment's
-    "Longest job" limit (resources_exceed_caps), lower wall_minutes or cpus to
-    fit and confirm that with the person, or tell them the environment's owner
-    can raise the limit.
+    If the launch is refused because the request is above an app cap
+    (resources_exceed_caps), the request is not shortened for you: lower
+    wall_minutes, cpus or memory_mb to fit and confirm that with the person, or
+    tell them the environment's owner can raise the cap.
 
     The launch starts in requested. Call hpc_app_status until it is running
     before telling the person to open it, and report the end reason if it
