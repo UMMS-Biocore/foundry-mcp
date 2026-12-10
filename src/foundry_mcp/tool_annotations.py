@@ -1,0 +1,204 @@
+"""
+MCP tool annotations for every tool this server registers.
+
+Each tool is listed once, under the kind of effect it has. MCP clients read
+these hints to decide when to ask the person before a call:
+
+- readOnlyHint: the tool changes nothing.
+- destructiveHint: the tool may delete, overwrite, stop or replace something
+  that already exists. Only meaningful when readOnlyHint is false.
+- openWorldHint: the tool reaches past Foundry Connect's own records: a git
+  repository, a public sequence archive, a container registry, or compute on
+  a cluster or cloud that the person may pay for.
+
+`annotations_for` raises for a tool that is not listed here, so a new tool
+cannot be registered without someone deciding its hints.
+"""
+
+from mcp.types import ToolAnnotations
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+READ_ONLY_EXTERNAL = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+WRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+WRITES_EXTERNAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
+DESTRUCTIVE_EXTERNAL = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
+
+_GROUPS = {
+    # Reads Foundry Connect records and run outputs. Changes nothing.
+    "READ_ONLY": (
+        "fetch_report",
+        "list_processes",
+        "list_files",
+        "download_file",
+        "load_file",
+        "get_report_dirs",
+        "get_all_report_paths",
+        "list_runs",
+        "get_run",
+        "get_run_log",
+        "list_published_outputs",
+        "get_run_details",
+        "list_run_environments",
+        "get_run_advanced_settings",
+        "list_projects",
+        "list_pipelines",
+        "list_featured_pipelines",
+        "recommend_pipeline",
+        "watch_run",
+        "summarize_results",
+        "list_results",
+        "suggest_apps",
+        "preflight_run",
+        "diff_run_defaults",
+        "get_started",
+        "plan_run",
+        "list_all_processes",
+        "get_process_details",
+        "get_process_revisions",
+        "compare_process_revisions",
+        "list_process_parameters",
+        "get_process_parameters",
+        "create_process_config",
+        "list_menu_groups",
+        "get_menu_group_by_name",
+        "list_datasets",
+        "search_datasets",
+        "search_collections",
+        "get_collection_details",
+        "get_collection_fields",
+        "search_canvas",
+        "get_canvas_details",
+        "get_canvas_fields",
+        "search_metadata_fields",
+        "get_field_details",
+        "search_metadata_records",
+        "get_metadata_record",
+        "list_apps",
+        "discover_app_endpoints",
+        "hpc_app_list",
+        "hpc_app_status",
+        "app_operation_status",
+        "compute_open",
+        "workbench_list",
+        "workbench_applications",
+        "list_process_script_assets",
+        "get_pipeline_repository",
+        "export_pipeline_wdl",
+        "list_pipeline_menu_groups",
+        "get_process_publication_status",
+        "get_process_example",
+        "get_pipeline",
+        "get_pipeline_ports",
+        "create_pipeline_config",
+        "list_pipeline_revisions",
+        "workspace_list",
+        "workspace_job_status",
+        "get_job_result",
+    ),
+    # Reads a git repository outside Foundry Connect. Changes nothing.
+    "READ_ONLY_EXTERNAL": (
+        "check_process_import",
+        "check_pipeline_import",
+    ),
+    # Creates new records in Foundry Connect. Nothing existing is changed.
+    "WRITES": (
+        "create_vmeta_dataset",
+        "create_run",
+        "duplicate_run",
+        "create_project",
+        "prepare_samples",
+        "duplicate_process",
+        "create_process",
+        "create_process_parameter",
+        "create_menu_group",
+        "create_collection",
+        "add_files_to_dataset",
+        "create_canvas",
+        "create_metadata_field",
+        "create_metadata_record",
+        "validate_process_revision",
+        "create_pipeline",
+    ),
+    # Creates something outside Foundry Connect: starts compute the person may
+    # pay for, pushes to a git repository without force, or reads a public
+    # archive, a registry or a repository to create a new record.
+    "WRITES_EXTERNAL": (
+        "create_dataset_from_accessions",
+        "hpc_app_launch",
+        "notebook_open",
+        "workbench_launch",
+        "workbench_start",
+        "workbench_extend",
+        "workbench_edit",
+        "launch_app",
+        "workspace_create",
+        "export_process_revision",
+        "import_process_from_repository",
+        "export_pipeline_revision",
+        "import_pipeline_from_repository",
+        "reserve_process_publication",
+        "publish_process_revision",
+    ),
+    # Changes, replaces, deletes or stops something that already exists in
+    # Foundry Connect.
+    "DESTRUCTIVE": (
+        "upload_file",
+        "update_run",
+        "update_run_advanced_settings",
+        "terminate_run",
+        "make_sample_sheet",
+        "update_process",
+        "update_metadata_field",
+        "delete_metadata_field",
+        "update_metadata_record",
+        "update_metadata_records",
+        "hpc_app_stop",
+        "workbench_stop",
+        "workbench_terminate",
+        "workbench_delete",
+        "app_terminate",
+        "connect_process_repository",
+        "put_process_script_asset",
+        "delete_process_script_asset",
+        "connect_pipeline_repository",
+        "capture_process_example",
+        "deprecate_process_revision",
+        "update_pipeline",
+        "workspace_cancel",
+    ),
+    # Runs work on a cluster or cloud that may overwrite earlier outputs or
+    # change files: launching a run, running a workspace command, or editing
+    # and running cells in a live notebook.
+    "DESTRUCTIVE_EXTERNAL": (
+        "initiate_run",
+        "workspace_run",
+        "app_execute",
+    ),
+}
+
+TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {}
+for _label, _names in _GROUPS.items():
+    _annotations = {
+        "READ_ONLY": READ_ONLY,
+        "READ_ONLY_EXTERNAL": READ_ONLY_EXTERNAL,
+        "WRITES": WRITES,
+        "WRITES_EXTERNAL": WRITES_EXTERNAL,
+        "DESTRUCTIVE": DESTRUCTIVE,
+        "DESTRUCTIVE_EXTERNAL": DESTRUCTIVE_EXTERNAL,
+    }[_label]
+    for _name in _names:
+        if _name in TOOL_ANNOTATIONS:
+            raise ValueError(f"tool {_name!r} is listed in more than one annotation group")
+        TOOL_ANNOTATIONS[_name] = _annotations
+
+
+def annotations_for(tool_name: str) -> ToolAnnotations:
+    """Return the annotations for a tool, or raise if it was never classified."""
+    try:
+        return TOOL_ANNOTATIONS[tool_name]
+    except KeyError:
+        raise KeyError(
+            f"tool {tool_name!r} has no entry in tool_annotations.py; "
+            "add it to the group that matches what it does"
+        ) from None

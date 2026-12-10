@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- **Tool annotations on every tool**: all 127 tools now declare the MCP hints
+  `readOnlyHint`, `destructiveHint` and `openWorldHint`, so a client can tell
+  which tools only read, which may delete, overwrite or stop something, and
+  which reach past Foundry Connect (a git repository, a public sequence
+  archive, or cluster and cloud compute the person may pay for). The hints
+  live in one table, `src/foundry_mcp/tool_annotations.py`, and the server
+  refuses to start if a tool is missing from it. Requires `mcp` 1.10.0 or
+  later.
 - **Named launch sizes and the launch budget**: `hpc_app_launch` and
   `notebook_open` take `size` (small, medium, large, or the environment
   owner's own names) instead of `cpus` and `memory_mb`; `wall_minutes` may

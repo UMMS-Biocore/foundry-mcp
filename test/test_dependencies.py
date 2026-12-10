@@ -47,7 +47,7 @@ class TestMcpUpperBound:
             dep for dep in _declared_dependencies() if dep.split(">=")[0].strip() == "mcp"
         ]
         assert mcp_requirements, "pyproject.toml no longer declares an `mcp` dependency"
-        assert mcp_requirements == ["mcp>=1.0.0,<2"], (
+        assert mcp_requirements == ["mcp>=1.10.0,<2"], (
             "The `mcp` dependency must keep its `<2` upper bound. mcp 2.0.0 removed "
             "`mcp.server.fastmcp`, which src/foundry_mcp/server.py imports at module "
             "scope. Lift the bound only together with the 2.x API migration."

@@ -53,6 +53,7 @@ from .config import (
 from .utils import serialize_response, MCP_TOKEN_PREFIX, remove_none, envelope, tail_text
 from .log import get_logger, get_uvicorn_log_config, mask_token
 from .process_ports import PortMergeError, build_update_body
+from .tool_annotations import annotations_for
 from . import accessions as _accessions
 from . import hpc_apps as _hpc_apps
 from . import compute as _compute
@@ -304,11 +305,18 @@ def create_mcp_server(stateless: bool = False) -> FastMCP:
 mcp = create_mcp_server(stateless=True)
 
 
+def _tool():
+    """Register a tool with the MCP annotations tool_annotations.py gives it."""
+    def register(fn):
+        return mcp.tool(annotations=annotations_for(fn.__name__))(fn)
+    return register
+
+
 # ============================================================================
 # Report Management Tools
 # ============================================================================
 
-@mcp.tool()
+@_tool()
 def fetch_report(report_id: str) -> str:
     """
     Fetch report data by report ID (same as run ID). Returns JSON data containing
@@ -326,7 +334,7 @@ def fetch_report(report_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_processes(report_id: str) -> str:
     """
     List all unique processes in a report. Returns a list of process names
@@ -344,7 +352,7 @@ def list_processes(report_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_files(report_id: str, process_name: str = None) -> str:
     """
     List files in a report. If process_name is provided, lists files for that
@@ -560,7 +568,7 @@ def _signed_download_link(via_client, report_id, file_path, route_path, limit_by
     return json.dumps(answer, indent=2)
 
 
-@mcp.tool()
+@_tool()
 def download_file(report_id: str, file_path: str, delivery: str = "auto") -> str:
     """
     Download a file from a report.
@@ -949,7 +957,7 @@ def _read_small_text(stream, file_path):
     return {"type": "text", "file_path": file_path, "content": data.decode("utf-8", errors="replace")}
 
 
-@mcp.tool()
+@_tool()
 def load_file(
     report_id: str,
     file_path: str,
@@ -1074,7 +1082,7 @@ def load_file(
         return json.dumps({"error": message})
 
 
-@mcp.tool()
+@_tool()
 def upload_file(report_id: str, file_name: str, file_content_base64: str, remote_dir: str) -> str:
     """
     Upload a file to a report. The file content is provided as base64-encoded string.
@@ -1180,7 +1188,7 @@ def upload_file(report_id: str, file_name: str, file_content_base64: str, remote
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_report_dirs(report_id: str) -> str:
     """
     Get all available directories in a report where files can be uploaded.
@@ -1196,7 +1204,7 @@ def get_report_dirs(report_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_all_report_paths(report_id: str) -> str:
     """
     Get all file paths (routePaths) for a specific report.
@@ -1295,7 +1303,7 @@ def _resolve_run_tag_ids(via_client, tags: str):
     return tag_ids, unknown, available_names
 
 
-@mcp.tool()
+@_tool()
 def list_runs(
     search_query: str = "",
     take: int = 10,
@@ -1394,7 +1402,7 @@ def _human_run_status(status):
     return _RUN_STATUS_DISPLAY.get(status, "Connecting")
 
 
-@mcp.tool()
+@_tool()
 def get_run(run_id: str = None, run_name: str = None, include_reports: bool = False) -> str:
     """
     Get detailed information about a specific run by its ID or name.
@@ -1707,7 +1715,7 @@ def _failed_tasks_report(logs):
     }
 
 
-@mcp.tool()
+@_tool()
 def get_run_log(run_id: str, attempt_id: int = None) -> str:
     """
     Show why a run is in its current state by returning its execution log.
@@ -1814,7 +1822,7 @@ def get_run_log(run_id: str, attempt_id: int = None) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_published_outputs(run_id: str, attempt_id: int = None) -> str:
     """
     List where each final output of a run was published on its run environment.
@@ -2040,7 +2048,7 @@ def _summarize_run_details(details):
     }
 
 
-@mcp.tool()
+@_tool()
 def get_run_details(run_id: str, verbose: bool = False, fields: list = None) -> str:
     """
     Show a run's configuration. By default returns a compact, plain-language
@@ -2109,7 +2117,7 @@ def get_run_details(run_id: str, verbose: bool = False, fields: list = None) -> 
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_vmeta_dataset(name: str) -> str:
     """
     Create an empty vmeta dataset (study-tracker dataset). Returns its `_id`,
@@ -2479,7 +2487,7 @@ def _fill_default_process_options(via_client, run_id, details, parameter_list):
     return report, merged
 
 
-@mcp.tool()
+@_tool()
 def create_run(
     pipeline_id: int, project_id: int, name: str, full_definitions: bool = False, publish_dir: str = None
 ) -> str:
@@ -2582,7 +2590,7 @@ def create_run(
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_run_environments(run_id: str, full_definitions: bool = False) -> str:
     """
     Show the run environments you can launch this run on, with the proposed
@@ -2602,7 +2610,7 @@ def list_run_environments(run_id: str, full_definitions: bool = False) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def duplicate_run(run_id: str, project_id: int, pipeline_id: int) -> str:
     """
     Duplicate an existing run into a target project/pipeline and return the
@@ -2871,7 +2879,7 @@ def _merge_process_options(saved, given):
     return merged, sorted(given), kept
 
 
-@mcp.tool()
+@_tool()
 def update_run(
     run_id: str,
     inputs: list = None,
@@ -3102,7 +3110,7 @@ def _read_advanced_settings(via_client, run_id):
     return details, status
 
 
-@mcp.tool()
+@_tool()
 def get_run_advanced_settings(run_id: str) -> str:
     """
     Read a run's advanced settings: the container (docker, singularity or
@@ -3208,7 +3216,7 @@ def _container_body(view, container, container_image, container_options):
             "singularityConfig": {"imagePath": image, "runOptions": options}}
 
 
-@mcp.tool()
+@_tool()
 def update_run_advanced_settings(
     run_id: str,
     confirm_update: Annotated[bool, Strict()],
@@ -3314,7 +3322,7 @@ def update_run_advanced_settings(
 _VALID_RUN_TYPES = ("newrun", "resumerun", "rerun")
 
 
-@mcp.tool()
+@_tool()
 def initiate_run(run_id: str, run_type: str = "newrun") -> str:
     """
     Start execution of a prepared run. run_type: 'newrun' (fresh), 'resumerun'
@@ -3344,7 +3352,7 @@ def initiate_run(run_id: str, run_type: str = "newrun") -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def terminate_run(run_id: str, confirm_terminate: bool = False) -> str:
     """
     Terminate a run: stop its scheduler jobs and mark it Terminated.
@@ -3463,7 +3471,7 @@ def _fetch_featured_pipelines(via_client, search: str = "", limit: int = 20):
     return rows, total
 
 
-@mcp.tool()
+@_tool()
 def list_projects(name: str = "", limit: int = 20) -> str:
     """
     List the projects you own, newest first. Use a project id with create_run.
@@ -3491,7 +3499,7 @@ def list_projects(name: str = "", limit: int = 20) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_project(name: str, summary: str = "") -> str:
     """
     Create a new private project owned by you. This writes; confirm the name
@@ -3522,7 +3530,7 @@ def create_project(name: str, summary: str = "") -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_pipelines(search: str = "", limit: int = 20) -> str:
     """
     Search every pipeline you can read (released, public, your own and shared
@@ -3564,7 +3572,7 @@ def list_pipelines(search: str = "", limit: int = 20) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_featured_pipelines(search: str = "", limit: int = 20) -> str:
     """
     Show the curated, ready-to-run pipelines — the right starting point when a
@@ -3820,7 +3828,7 @@ def _find_example_run(via_client, pipeline_id, strict: bool = False,
         return None
 
 
-@mcp.tool()
+@_tool()
 def recommend_pipeline(goal: str, limit: int = 3) -> str:
     """
     Suggest which curated pipeline fits a stated scientific GOAL, with a reason
@@ -4103,7 +4111,7 @@ def _parse_trace(text, max_listed: int = _WATCH_MAX_LISTED):
     }
 
 
-@mcp.tool()
+@_tool()
 def watch_run(run_id: str) -> str:
     """
     Report how far a run has actually got — how many steps are done, which step
@@ -4333,7 +4341,7 @@ def _summarize_qc(rows):
             "per_sample": per_sample, "warnings": warnings}
 
 
-@mcp.tool()
+@_tool()
 def summarize_results(run_id: str) -> str:
     """
     Report what a finished run actually FOUND, in a scientist's terms: how many
@@ -4479,7 +4487,7 @@ def _classify_result(row) -> str:
     return _RESULT_GROUP_OTHER
 
 
-@mcp.tool()
+@_tool()
 def list_results(run_id: str) -> str:
     """
     List a finished run's outputs grouped by what they ARE — differential
@@ -4673,7 +4681,7 @@ def _installed_apps(via_client):
             if isinstance(a, dict) and a.get("id") and a.get("own") is True]
 
 
-@mcp.tool()
+@_tool()
 def suggest_apps(run_id: str) -> str:
     """
     Recommend which interactive app to open a run's results in, and with which
@@ -4831,7 +4839,7 @@ def _resolve_canvas_id(via_client):
     return None
 
 
-@mcp.tool()
+@_tool()
 def prepare_samples(name: str, files: list, canvas_id: str = "") -> str:
     """
     Build a sample dataset from a list of fastq paths in ONE call, pairing
@@ -5000,7 +5008,7 @@ def _layout_steps(layout, mate):
     ]
 
 
-@mcp.tool()
+@_tool()
 def create_dataset_from_accessions(
     name: str,
     accessions: list,
@@ -5330,7 +5338,7 @@ def _upload_report_enabled(via_client) -> bool:
         return False
 
 
-@mcp.tool()
+@_tool()
 def make_sample_sheet(
     run_id: str,
     groups: dict,
@@ -5940,7 +5948,7 @@ def _preflight_size_estimate(via_client, run_id, input_bytes):
     return section
 
 
-@mcp.tool()
+@_tool()
 def preflight_run(run_id: str, input_bytes: Optional[int] = None) -> str:
     """
     Check a run for the mistakes that waste cluster time, BEFORE launching it.
@@ -6384,7 +6392,7 @@ def _diff_against_defaults(saved, lookup_default):
     return changed, empty, unknown, compared
 
 
-@mcp.tool()
+@_tool()
 def diff_run_defaults(run_id: str) -> str:
     """
     Read back what a run changed: only the saved inputs and per process form
@@ -6670,7 +6678,7 @@ def _sandbox_allowlist_reminder() -> str:
     )
 
 
-@mcp.tool()
+@_tool()
 def get_started(topic: str = "") -> str:
     """
     How to use Foundry Connect end to end. Call this FIRST when a user wants to
@@ -6935,7 +6943,7 @@ def _plan_from_defaults(via_client, pipeline_id):
     )
 
 
-@mcp.tool()
+@_tool()
 def plan_run(pipeline_id: int, run_id: str = "") -> str:
     """
     Show the handful of decisions a scientist actually has to make to run a
@@ -7065,7 +7073,7 @@ def _compact_process(row: dict) -> dict:
     return compact
 
 
-@mcp.tool()
+@_tool()
 def list_all_processes(search: str = None, limit: int = 50, offset: int = 0) -> str:
     """
     Search and page the processes you can read. Returns at most `limit` rows
@@ -7147,7 +7155,7 @@ def list_all_processes(search: str = None, limit: int = 50, offset: int = 0) -> 
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_process_details(process_id: str) -> str:
     """
     Get detailed information about a specific process/pipeline by ID.
@@ -7164,7 +7172,7 @@ def get_process_details(process_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_process_revisions(process_id: str) -> str:
     """
     Get revision history for a specific process/pipeline.
@@ -7183,7 +7191,7 @@ def get_process_revisions(process_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def compare_process_revisions(process_id: str, revision_a: str, revision_b: str) -> str:
     """
     Compare two revisions of a process and return what changed between them.
@@ -7213,7 +7221,7 @@ def compare_process_revisions(process_id: str, revision_a: str, revision_b: str)
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_process_parameters() -> str:
     """
     List all available parameters in Foundry Connect.
@@ -7234,7 +7242,7 @@ def list_process_parameters() -> str:
 
 
 
-@mcp.tool()
+@_tool()
 def duplicate_process(process_id: str) -> str:
     """
     Duplicate/clone an existing process/pipeline.
@@ -7253,7 +7261,7 @@ def duplicate_process(process_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_process_parameters(
     name: str = None,
     qualifier: str = None,
@@ -7282,7 +7290,7 @@ def get_process_parameters(
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_process_config(
     name: str,
     menu_group_name: str,
@@ -7351,7 +7359,7 @@ def create_process_config(
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_process(process_data: dict) -> str:
     """
     Create a new custom process/pipeline.
@@ -7400,7 +7408,7 @@ def create_process(process_data: dict) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def update_process(process_id: str, process_data: dict) -> str:
     """
     Update an existing process/pipeline.
@@ -7539,7 +7547,7 @@ def update_process(process_id: str, process_data: dict) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_process_parameter(parameter_data: dict) -> str:
     """
     Create a new parameter for processes.
@@ -7562,7 +7570,7 @@ def create_process_parameter(parameter_data: dict) -> str:
 # Menu Group Management Tools
 # ============================================================================
 
-@mcp.tool()
+@_tool()
 def create_menu_group(menu_name: str) -> str:
     """
     Create a new menu group for organizing processes.
@@ -7581,7 +7589,7 @@ def create_menu_group(menu_name: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_menu_groups() -> str:
     """
     List all menu groups in Foundry Connect.
@@ -7600,7 +7608,7 @@ def list_menu_groups() -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_menu_group_by_name(group_name: str) -> str:
     """
     Find a menu group by its name.
@@ -7660,7 +7668,7 @@ def _summarize_dataset(row: dict) -> dict:
     }
 
 
-@mcp.tool()
+@_tool()
 def list_datasets(
     scope: str = "mine",
     search_query: str = "",
@@ -7725,7 +7733,7 @@ def list_datasets(
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def search_datasets(dataset_id: str, filter_data: dict = None) -> str:
     """
     Search for files in a vmeta dataset with filtering, sorting, and pagination.
@@ -7790,7 +7798,7 @@ def search_datasets(dataset_id: str, filter_data: dict = None) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def search_collections(filter_data: dict = None) -> str:
     """
     Search for collections in Foundry Connect metadata system with filtering, sorting, and pagination.
@@ -7840,7 +7848,7 @@ def search_collections(filter_data: dict = None) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_collection_details(collection_id: str) -> str:
     """
     Get detailed information about a specific collection by ID.
@@ -7857,7 +7865,7 @@ def get_collection_details(collection_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_collection(collection_data: dict) -> str:
     """
     Create a new dataset collection.
@@ -7897,7 +7905,7 @@ def create_collection(collection_data: dict) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def add_files_to_dataset(dataset_id: str, file_data: dict) -> str:
     """
     Add a file to an existing dataset.
@@ -7934,7 +7942,7 @@ def add_files_to_dataset(dataset_id: str, file_data: dict) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_collection_fields(collection_id: str) -> str:
     """
     Get metadata fields associated with a specific collection.
@@ -7957,7 +7965,7 @@ def get_collection_fields(collection_id: str) -> str:
 # Metadata Canvas Tools
 # ============================================================================
 
-@mcp.tool()
+@_tool()
 def search_canvas(filter_data: dict = None) -> str:
     """
     Search for canvas visualizations in Foundry Connect with filtering, sorting, and pagination.
@@ -8008,7 +8016,7 @@ def search_canvas(filter_data: dict = None) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_canvas_details(canvas_id: str) -> str:
     """
     Get detailed information about a specific canvas by ID.
@@ -8027,7 +8035,7 @@ def get_canvas_details(canvas_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_canvas_fields(canvas_id: str) -> str:
     """
     Get metadata fields associated with a specific canvas.
@@ -8046,7 +8054,7 @@ def get_canvas_fields(canvas_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_canvas(canvas_data: dict) -> str:
     """
     Create a new canvas visualization/dashboard.
@@ -8069,7 +8077,7 @@ def create_canvas(canvas_data: dict) -> str:
 # Metadata Fields Tools
 # ============================================================================
 
-@mcp.tool()
+@_tool()
 def search_metadata_fields(filter_data: dict = None) -> str:
     """
     Search for metadata field definitions in Foundry Connect with filtering, sorting, and pagination.
@@ -8111,7 +8119,7 @@ def search_metadata_fields(filter_data: dict = None) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_field_details(field_id: str) -> str:
     """
     Get detailed information about a specific metadata field.
@@ -8130,7 +8138,7 @@ def get_field_details(field_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_metadata_field(field_data: dict) -> str:
     """
     Create a new metadata field definition.
@@ -8220,7 +8228,7 @@ def _flags_to_keep(current, update_data):
     return flags, None
 
 
-@mcp.tool()
+@_tool()
 def update_metadata_field(field_id: str, update_data: dict) -> str:
     """
     Update an existing metadata field definition.
@@ -8283,7 +8291,7 @@ def update_metadata_field(field_id: str, update_data: dict) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def delete_metadata_field(field_id: str, confirm_delete: bool = False) -> str:
     """
     Delete a metadata field definition.
@@ -8329,7 +8337,7 @@ def delete_metadata_field(field_id: str, confirm_delete: bool = False) -> str:
 # Metadata Records Tools
 # ============================================================================
 
-@mcp.tool()
+@_tool()
 def search_metadata_records(canvas_id: str, collection_name: str, filter_data: dict = None) -> str:
     """
     Search for metadata records (data entries) in a Foundry Connect canvas collection.
@@ -8373,7 +8381,7 @@ def search_metadata_records(canvas_id: str, collection_name: str, filter_data: d
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def get_metadata_record(canvas_id: str, collection_name: str, data_id: str) -> str:
     """
     Get a specific metadata record by ID.
@@ -8407,7 +8415,7 @@ def get_metadata_record(canvas_id: str, collection_name: str, data_id: str) -> s
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def create_metadata_record(canvas_id: str, collection_name: str, data_entry: dict) -> str:
     """
     Create a new metadata data record in a collection.
@@ -8459,7 +8467,7 @@ def _record_update_problem(data_id, update_data):
     return None
 
 
-@mcp.tool()
+@_tool()
 def update_metadata_record(canvas_id: str, collection_name: str, data_id: str, update_data: dict) -> str:
     """
     Update fields on an existing metadata record.
@@ -8502,7 +8510,7 @@ def update_metadata_record(canvas_id: str, collection_name: str, data_id: str, u
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def update_metadata_records(canvas_id: str, collection_name: str, updates: list[dict]) -> str:
     """
     Update fields on many metadata records in one collection.
@@ -8585,7 +8593,7 @@ def update_metadata_records(canvas_id: str, collection_name: str, updates: list[
 # App Launch Tools
 # ============================================================================
 
-@mcp.tool()
+@_tool()
 def list_apps(search: str = None) -> str:
     """
     List all available applications in Foundry Connect with their names, IDs, and details.
@@ -8652,7 +8660,7 @@ def list_apps(search: str = None) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def discover_app_endpoints(search: str = None, as_json: bool = False) -> str:
     """
     Discover and search for available API endpoints in Foundry Connect.
@@ -8681,7 +8689,7 @@ def _hpc_call(method: str, endpoint: str, **kwargs):
     return request_json(get_client(), method, endpoint, **kwargs)
 
 
-@mcp.tool()
+@_tool()
 def hpc_app_launch(
     app: str = "marimo",
     run_environment_id: int = 0,
@@ -8765,7 +8773,7 @@ def _hpc_caller() -> str:
     return _hpc_apps.caller_key(hostname, auth)
 
 
-@mcp.tool()
+@_tool()
 def notebook_open(
     app: str = "marimo",
     cpus: int = 0,
@@ -8836,7 +8844,7 @@ def notebook_open(
     )
 
 
-@mcp.tool()
+@_tool()
 def hpc_app_list() -> str:
     """
     List your cluster app launches, newest first, with each one's state
@@ -8849,7 +8857,7 @@ def hpc_app_list() -> str:
     return _hpc_apps.list_launches(_hpc_call, _web_base_url())
 
 
-@mcp.tool()
+@_tool()
 def hpc_app_status(launch_id: str) -> str:
     """
     Check one cluster app launch: its state, end reason when it ended, the
@@ -8861,7 +8869,7 @@ def hpc_app_status(launch_id: str) -> str:
     return _hpc_apps.status_of(_hpc_call, _web_base_url(), launch_id)
 
 
-@mcp.tool()
+@_tool()
 def hpc_app_stop(launch_id: str) -> str:
     """
     Stop one of your cluster app launches and free its cluster time. The launch
@@ -8874,7 +8882,7 @@ def hpc_app_stop(launch_id: str) -> str:
     return _hpc_apps.stop(_hpc_call, _web_base_url(), launch_id)
 
 
-@mcp.tool()
+@_tool()
 def app_execute(
     launch_id: str = "",
     op: str = "cells",
@@ -8947,7 +8955,7 @@ def app_execute(
     )
 
 
-@mcp.tool()
+@_tool()
 def app_operation_status(launch_id: str = "", op_id: str = "", wait_seconds: int = 25):
     """
     Wait up to wait_seconds (0 to 50) for an app_execute operation and return
@@ -8969,7 +8977,7 @@ def app_operation_status(launch_id: str = "", op_id: str = "", wait_seconds: int
 # Compute sessions: Workbench cloud VMs, shared server apps, opening a session
 # ============================================================================
 
-@mcp.tool()
+@_tool()
 def compute_open(session_id: str) -> str:
     """
     Build the Foundry Connect link that opens one of the person's existing
@@ -8986,7 +8994,7 @@ def compute_open(session_id: str) -> str:
     return _compute.open_link(_web_base_url(), session_id)
 
 
-@mcp.tool()
+@_tool()
 def workbench_list(take: int = 50, skip: int = 0) -> str:
     """
     List your Workbench cloud VMs, newest change first. Each entry has kind
@@ -8998,7 +9006,7 @@ def workbench_list(take: int = 50, skip: int = 0) -> str:
     return _compute.list_workbench(_hpc_call, _web_base_url(), take, skip)
 
 
-@mcp.tool()
+@_tool()
 def workbench_applications() -> str:
     """
     List the Workbench applications you can launch (your own and those shared
@@ -9008,7 +9016,7 @@ def workbench_applications() -> str:
     return _compute.list_workbench_applications(_hpc_call, _web_base_url())
 
 
-@mcp.tool()
+@_tool()
 def workbench_launch(application_id: int, instance_type: str, disk_size_gb: int, name: str = "") -> str:
     """
     Launch a new Workbench cloud VM from a Workbench application.
@@ -9031,7 +9039,7 @@ def workbench_launch(application_id: int, instance_type: str, disk_size_gb: int,
     return _compute.launch_workbench(_hpc_call, _web_base_url(), application_id, instance_type, disk_size_gb, name)
 
 
-@mcp.tool()
+@_tool()
 def workbench_stop(instance_id: str) -> str:
     """
     Stop a running Workbench machine. Its disk is kept, billing for the
@@ -9047,7 +9055,7 @@ def workbench_stop(instance_id: str) -> str:
     return _compute.stop_workbench(_hpc_call, _web_base_url(), instance_id)
 
 
-@mcp.tool()
+@_tool()
 def workbench_start(instance_id: str) -> str:
     """
     Resume a stopped Workbench machine (state stopped). It is billed again
@@ -9060,7 +9068,7 @@ def workbench_start(instance_id: str) -> str:
     return _compute.start_workbench(_hpc_call, _web_base_url(), instance_id)
 
 
-@mcp.tool()
+@_tool()
 def workbench_extend(instance_id: str, minutes: int) -> str:
     """
     Move a running Workbench machine's auto stop to `minutes` from now (1 to
@@ -9075,7 +9083,7 @@ def workbench_extend(instance_id: str, minutes: int) -> str:
     return _compute.extend_workbench(_hpc_call, _web_base_url(), instance_id, minutes)
 
 
-@mcp.tool()
+@_tool()
 def workbench_edit(instance_id: str, name: str = None, instance_type: str = None, disk_size_gb: int = None) -> str:
     """
     Rename a Workbench machine, change its machine type or grow its disk.
@@ -9090,7 +9098,7 @@ def workbench_edit(instance_id: str, name: str = None, instance_type: str = None
     return _compute.edit_workbench(_hpc_call, _web_base_url(), instance_id, name, instance_type, disk_size_gb)
 
 
-@mcp.tool()
+@_tool()
 def workbench_terminate(instance_id: str, confirm_terminate: bool = False) -> str:
     """
     Terminate a Workbench machine: DESTRUCTIVE and cannot be undone.
@@ -9113,7 +9121,7 @@ def workbench_terminate(instance_id: str, confirm_terminate: bool = False) -> st
     return _compute.terminate_workbench(_hpc_call, _web_base_url(), instance_id, confirm_terminate)
 
 
-@mcp.tool()
+@_tool()
 def workbench_delete(instance_id: str, confirm_delete: bool = False) -> str:
     """
     Delete a Workbench machine record: DESTRUCTIVE and cannot be undone.
@@ -9136,7 +9144,7 @@ def workbench_delete(instance_id: str, confirm_delete: bool = False) -> str:
     return _compute.delete_workbench(_hpc_call, _web_base_url(), instance_id, confirm_delete)
 
 
-@mcp.tool()
+@_tool()
 def app_terminate(instance_id: str, confirm_terminate: bool = False) -> str:
     """
     Terminate a running shared server app instance (one launch_app started):
@@ -9160,7 +9168,7 @@ def app_terminate(instance_id: str, confirm_terminate: bool = False) -> str:
     return _compute.terminate_app(_hpc_call, _web_base_url(), instance_id, confirm_terminate)
 
 
-@mcp.tool()
+@_tool()
 def launch_app(app_id: str, run_type: str = "standalone", parameters: dict = None) -> str:
     """
     Launch/run an application or pipeline in Foundry Connect.
@@ -9204,7 +9212,7 @@ def launch_app(app_id: str, run_type: str = "standalone", parameters: dict = Non
 # ============================================================================
 
 
-@mcp.tool()
+@_tool()
 def connect_process_repository(
     process_id: str,
     repo_url: str,
@@ -9248,7 +9256,7 @@ def connect_process_repository(
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def export_process_revision(process_id: str) -> str:
     """
     Export a process revision to its connected git repository.
@@ -9279,7 +9287,7 @@ def export_process_revision(process_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
+@_tool()
 def list_process_script_assets(process_id: str) -> str:
     """
     List the R, Python or shell files attached to a process revision.
@@ -9291,7 +9299,7 @@ def list_process_script_assets(process_id: str) -> str:
                      f"listing script assets for process {process_id}")
 
 
-@mcp.tool()
+@_tool()
 def put_process_script_asset(
     process_id: str,
     path: str,
@@ -9316,7 +9324,7 @@ def put_process_script_asset(
                      {"path": path, "contents": contents, "executable": executable})
 
 
-@mcp.tool()
+@_tool()
 def delete_process_script_asset(process_id: str, path: str) -> str:
     """
     Remove a script asset from a process revision.
@@ -9410,7 +9418,7 @@ def _git_call(method: str, endpoint: str, action: str, data: dict = None) -> str
     return json.dumps(_git_request(method, endpoint, action, data), indent=2)
 
 
-@mcp.tool()
+@_tool()
 def check_process_import(
     repo_url: str,
     provider: str = "github",
@@ -9445,7 +9453,7 @@ def check_process_import(
     return _git_call("POST", "/api/v1/process/git/import/check", "checking a process import", payload)
 
 
-@mcp.tool()
+@_tool()
 def import_process_from_repository(
     repo_url: str,
     repo_path: str,
@@ -9490,7 +9498,7 @@ def import_process_from_repository(
     return _git_call("POST", "/api/v1/process/git/import", "importing a process", payload)
 
 
-@mcp.tool()
+@_tool()
 def connect_pipeline_repository(
     pipeline_id: int,
     repo_url: str,
@@ -9525,7 +9533,7 @@ def connect_pipeline_repository(
     )
 
 
-@mcp.tool()
+@_tool()
 def get_pipeline_repository(pipeline_id: int) -> str:
     """
     Read the git repository a pipeline publishes to: URL, folder, branch,
@@ -9539,7 +9547,7 @@ def get_pipeline_repository(pipeline_id: int) -> str:
     )
 
 
-@mcp.tool()
+@_tool()
 def export_pipeline_revision(pipeline_id: int) -> str:
     """
     Export a pipeline, with every process and module it uses, to its connected
@@ -9560,7 +9568,7 @@ def export_pipeline_revision(pipeline_id: int) -> str:
     )
 
 
-@mcp.tool()
+@_tool()
 def export_pipeline_wdl(pipeline_id: int) -> str:
     """
     Export a pipeline as a WDL package that runs with miniwdl outside Foundry
@@ -9627,7 +9635,7 @@ def export_pipeline_wdl(pipeline_id: int) -> str:
         raise ToolError(json.dumps(_server_refusal(e) or {"error": str(e)})) from e
 
 
-@mcp.tool()
+@_tool()
 def check_pipeline_import(
     repo_url: str,
     slug: str,
@@ -9655,7 +9663,7 @@ def check_pipeline_import(
     return _git_call("POST", "/api/v1/pipeline/git/import/check", "checking a pipeline import", payload)
 
 
-@mcp.tool()
+@_tool()
 def import_pipeline_from_repository(
     repo_url: str,
     slug: str,
@@ -9691,7 +9699,7 @@ def import_pipeline_from_repository(
     return _git_call("POST", "/api/v1/pipeline/git/import", "importing a pipeline", payload)
 
 
-@mcp.tool()
+@_tool()
 def list_pipeline_menu_groups() -> str:
     """
     List the pipeline menu groups, the groups pipelines are listed under.
@@ -9715,7 +9723,7 @@ def list_pipeline_menu_groups() -> str:
 # ============================================================================
 
 
-@mcp.tool()
+@_tool()
 def get_process_publication_status(process_id: int) -> str:
     """
     Show where a process revision stands on the way to publication.
@@ -9734,7 +9742,7 @@ def get_process_publication_status(process_id: int) -> str:
                      f"reading publication status of process {process_id}")
 
 
-@mcp.tool()
+@_tool()
 def validate_process_revision(process_id: int) -> str:
     """
     Validate a process revision's contract and record the result as evidence.
@@ -9749,7 +9757,7 @@ def validate_process_revision(process_id: int) -> str:
                      f"validating process {process_id}", {})
 
 
-@mcp.tool()
+@_tool()
 def reserve_process_publication(process_id: int, image: str = None) -> str:
     """
     Start publication: reserve the container digest and open a publication
@@ -9769,7 +9777,7 @@ def reserve_process_publication(process_id: int, image: str = None) -> str:
                      f"reserving publication of process {process_id}", payload)
 
 
-@mcp.tool()
+@_tool()
 def capture_process_example(process_id: int, run_id: int) -> str:
     """
     Capture an accepted test run as this revision's example.
@@ -9787,7 +9795,7 @@ def capture_process_example(process_id: int, run_id: int) -> str:
                      f"capturing an example for process {process_id}", {"runId": run_id})
 
 
-@mcp.tool()
+@_tool()
 def get_process_example(process_id: int, include_report: bool = False) -> str:
     """
     Read this revision's current example: when it was captured, its manifest
@@ -9808,7 +9816,7 @@ def get_process_example(process_id: int, include_report: bool = False) -> str:
     return json.dumps(example, indent=2)
 
 
-@mcp.tool()
+@_tool()
 def publish_process_revision(process_id: int, confirm_publish: bool) -> str:
     """
     Publish a ready revision: commit it to its connected repository once and
@@ -9835,7 +9843,7 @@ def publish_process_revision(process_id: int, confirm_publish: bool) -> str:
                      f"publishing process {process_id}", {})
 
 
-@mcp.tool()
+@_tool()
 def deprecate_process_revision(
     process_id: int,
     reason: str,
@@ -10387,7 +10395,7 @@ _PIPELINE_GRAPH_HELP = """
 """
 
 
-@mcp.tool()
+@_tool()
 def get_pipeline(pipeline_id: int) -> str:
     """
     Read one pipeline: its fields, its graph (nodes and edges as the editor saves
@@ -10445,7 +10453,7 @@ def get_pipeline(pipeline_id: int) -> str:
     return json.dumps(serialize_response(pipeline), indent=2)
 
 
-@mcp.tool()
+@_tool()
 def get_pipeline_ports(pipeline_id: int) -> str:
     """
     List a pipeline's inputs and outputs as a module: the ports another
@@ -10509,7 +10517,7 @@ _CREATE_PIPELINE_CONFIG_DOC = """
 """
 
 
-@mcp.tool()
+@_tool()
 @_with_doc(_CREATE_PIPELINE_CONFIG_DOC)
 def create_pipeline_config(
     name: str,
@@ -10560,7 +10568,7 @@ _CREATE_PIPELINE_DOC = """
 """
 
 
-@mcp.tool()
+@_tool()
 @_with_doc(_CREATE_PIPELINE_DOC)
 def create_pipeline(
     name: str,
@@ -10609,7 +10617,7 @@ def create_pipeline(
     }, indent=2)
 
 
-@mcp.tool()
+@_tool()
 def list_pipeline_revisions(pipeline_id: int) -> str:
     """
     List every revision of a pipeline, given the id of any one of them. Writes
@@ -10754,7 +10762,7 @@ def _revision_ids(via_client, pipeline_id):
     return [row["id"] for row in rows or [] if isinstance(row, dict) and row.get("id")]
 
 
-@mcp.tool()
+@_tool()
 @_with_doc(_UPDATE_PIPELINE_DOC)
 def update_pipeline(
     pipeline_id: int,
@@ -11007,7 +11015,7 @@ def _approve_link(workspace_id: str, request_id) -> str:
     return f"{_web_base_url()}/workspaces/{workspace_id}/requests/{request_id}"
 
 
-@mcp.tool()
+@_tool()
 def workspace_list(run_environment_id: str = "") -> str:
     """
     List your workspaces, newest first, optionally only those on one run
@@ -11024,7 +11032,7 @@ def workspace_list(run_environment_id: str = "") -> str:
     return json.dumps({"workspaces": (body or {}).get("workspaces", [])}, indent=2)
 
 
-@mcp.tool()
+@_tool()
 def workspace_create(run_environment_id: str, project_id: str, name: str, image: str) -> str:
     """
     Create a workspace on a run environment that has container execution turned
@@ -11057,7 +11065,7 @@ def workspace_create(run_environment_id: str, project_id: str, name: str, image:
     return json.dumps({"workspace": body}, indent=2)
 
 
-@mcp.tool()
+@_tool()
 def workspace_run(
     workspace_id: str,
     command: str,
@@ -11289,7 +11297,7 @@ def _refuse_with_key(reason: str, message: str, key: str, http_status: int):
     raise ToolError(json.dumps({"error": message, "reason": reason, "http_status": http_status, "submission_key": key}))
 
 
-@mcp.tool()
+@_tool()
 def workspace_job_status(workspace_id: str, submission_key: str) -> str:
     """
     Read one job of your workspace by the submission_key workspace_run returned.
@@ -11402,7 +11410,7 @@ _JOB_RESULT_NEXT_STEPS = {
 }
 
 
-@mcp.tool()
+@_tool()
 def get_job_result(workspace_id: str, submission_key: str):
     """
     Read the result of a finished workspace job (completed or failed): the
@@ -11474,7 +11482,7 @@ def get_job_result(workspace_id: str, submission_key: str):
     return content
 
 
-@mcp.tool()
+@_tool()
 def workspace_cancel(workspace_id: str, submission_key: str) -> str:
     """
     Cancel a queued or running job of your workspace through its run
