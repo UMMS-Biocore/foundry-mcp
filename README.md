@@ -147,7 +147,7 @@ Find, prepare, check, launch, follow and stop pipeline runs.
 | `preflight_run` | Check a run before launch: dataset files, sample sheet paths and names, replicates, required inputs and the disk space estimate |
 | `initiate_run`        | Launch a prepared run (newrun/resumerun/rerun)                 |
 | `watch_run` | Show a run's progress: steps done, the step running now and any that failed (call it again for an update) |
-| `terminate_run` | Stop a run's jobs and mark it Terminated; cannot be undone (destructive, needs `confirm_terminate=True`) |
+| `terminate_run` | Stop a run's jobs and mark it Terminated. Cannot be undone, so it asks for confirmation (`confirm_terminate=True`) |
 
 ---
 
@@ -273,9 +273,9 @@ in their own browser.
 | `workbench_start`        | Resume a stopped machine                                     |
 | `workbench_extend`       | Move a machine's auto stop, up to 10 days ahead              |
 | `workbench_edit`         | Rename a machine, change its machine type or grow its disk   |
-| `workbench_terminate`    | Delete a machine's cloud VM (destructive, needs `confirm_terminate=True`) |
-| `workbench_delete`       | Remove an ended machine from your list (destructive, needs `confirm_delete=True`) |
-| `app_terminate`          | Terminate a shared server app instance (destructive, needs `confirm_terminate=True`) |
+| `workbench_terminate`    | Delete a machine's cloud VM. Asks for confirmation (`confirm_terminate=True`) |
+| `workbench_delete`       | Remove an ended machine from your list. Asks for confirmation (`confirm_delete=True`) |
+| `app_terminate`          | Terminate a shared server app instance. Asks for confirmation (`confirm_terminate=True`) |
 
 ---
 

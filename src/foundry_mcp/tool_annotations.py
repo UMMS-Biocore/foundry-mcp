@@ -49,7 +49,6 @@ _GROUPS = {
         "summarize_results",
         "list_results",
         "suggest_apps",
-        "preflight_run",
         "diff_run_defaults",
         "get_started",
         "plan_run",
@@ -59,7 +58,6 @@ _GROUPS = {
         "compare_process_revisions",
         "list_process_parameters",
         "get_process_parameters",
-        "create_process_config",
         "list_menu_groups",
         "get_menu_group_by_name",
         "list_datasets",
@@ -96,10 +94,12 @@ _GROUPS = {
         "workspace_job_status",
         "get_job_result",
     ),
-    # Reads a git repository outside Foundry Connect. Changes nothing.
+    # Reads a git repository, or the files on a run's cluster, outside
+    # Foundry Connect. Changes nothing.
     "READ_ONLY_EXTERNAL": (
         "check_process_import",
         "check_pipeline_import",
+        "preflight_run",
     ),
     # Creates new records in Foundry Connect. Nothing existing is changed.
     "WRITES": (
@@ -119,6 +119,7 @@ _GROUPS = {
         "create_metadata_record",
         "validate_process_revision",
         "create_pipeline",
+        "create_process_config",
     ),
     # Creates something outside Foundry Connect: starts compute the person may
     # pay for, pushes to a git repository without force, or reads a public
@@ -130,8 +131,6 @@ _GROUPS = {
         "workbench_launch",
         "workbench_start",
         "workbench_extend",
-        "workbench_edit",
-        "launch_app",
         "workspace_create",
         "export_process_revision",
         "import_process_from_repository",
@@ -141,22 +140,17 @@ _GROUPS = {
         "publish_process_revision",
     ),
     # Changes, replaces, deletes or stops something that already exists in
-    # Foundry Connect.
+    # Foundry Connect's own records or its shared app server.
     "DESTRUCTIVE": (
         "upload_file",
         "update_run",
         "update_run_advanced_settings",
-        "terminate_run",
         "make_sample_sheet",
         "update_process",
         "update_metadata_field",
         "delete_metadata_field",
         "update_metadata_record",
         "update_metadata_records",
-        "hpc_app_stop",
-        "workbench_stop",
-        "workbench_terminate",
-        "workbench_delete",
         "app_terminate",
         "connect_process_repository",
         "put_process_script_asset",
@@ -165,15 +159,24 @@ _GROUPS = {
         "capture_process_example",
         "deprecate_process_revision",
         "update_pipeline",
-        "workspace_cancel",
     ),
-    # Runs work on a cluster or cloud that may overwrite earlier outputs or
-    # change files: launching a run, running a workspace command, or editing
-    # and running cells in a live notebook.
+    # Acts on a cluster, a cloud machine or a running app in a way that may
+    # overwrite earlier outputs, change files or stop work: launching a run,
+    # running a workspace command, editing and running cells in a live
+    # notebook, calling an app endpoint, resizing a machine, or stopping,
+    # cancelling or removing cluster jobs and cloud machines.
     "DESTRUCTIVE_EXTERNAL": (
         "initiate_run",
         "workspace_run",
         "app_execute",
+        "workbench_edit",
+        "launch_app",
+        "terminate_run",
+        "hpc_app_stop",
+        "workbench_stop",
+        "workbench_terminate",
+        "workbench_delete",
+        "workspace_cancel",
     ),
 }
 
