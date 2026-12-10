@@ -10,7 +10,10 @@
   archive, or cluster and cloud compute the person may pay for). The hints
   live in one table, `src/foundry_mcp/tool_annotations.py`, and the server
   refuses to start if a tool is missing from it. Requires `mcp` 1.10.0 or
-  later.
+  later. Stopping, cancelling or removing cluster jobs and cloud machines,
+  resizing a machine and calling an app endpoint are marked as acting on
+  outside compute and needing confirmation; `create_process_config` is marked
+  as a write, since it can create missing parameters.
 - **Named launch sizes and the launch budget**: `hpc_app_launch` and
   `notebook_open` take `size` (small, medium, large, or the environment
   owner's own names) instead of `cpus` and `memory_mb`; `wall_minutes` may
