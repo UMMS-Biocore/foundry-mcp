@@ -18,7 +18,7 @@ def _listed_tools():
 
 def test_table_names_exactly_the_registered_tools():
     registered = set(_listed_tools())
-    assert len(registered) == 127
+    assert len(registered) == 128
     assert registered - set(TOOL_ANNOTATIONS) == set(), "tools missing from tool_annotations.py"
     assert set(TOOL_ANNOTATIONS) - registered == set(), "tool_annotations.py lists tools that do not exist"
 

@@ -3475,7 +3475,8 @@ def _fetch_featured_pipelines(via_client, search: str = "", limit: int = 20):
 def list_projects(name: str = "", limit: int = 20) -> str:
     """
     List the projects you own, newest first. Use a project id with create_run.
-    If none fits, offer create_project.
+    If none fits, offer create_project. For one project's description and
+    runs, including a project shared with you, use get_project.
 
     Args:
         name: Optional text matched against the project name.
@@ -3496,6 +3497,140 @@ def list_projects(name: str = "", limit: int = 20) -> str:
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error(f"Error listing projects: {e}")
+        return json.dumps({"error": str(e)})
+
+
+# A project description is stored as editor HTML and may carry inline images
+# as data URIs tens of KB long; only its text and link targets reach the chat.
+_PROJECT_DESCRIPTION_MAX = 4000
+# Each run checked for a knowledge base costs one report fetch.
+_PROJECT_KB_SCAN_RUNS = 10
+_PROJECT_RUNS_TAKE = 100
+_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_LINK_RE = re.compile(r"<a\b[^>]*\bhref\s*=\s*[\"'](https?://[^\"']+)[\"'][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+_DATA_URI_RE = re.compile(r"data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+")
+_KB_START_HERE = "knowledge_base/START_HERE.md"
+
+
+def _project_description(summary_html):
+    """Plain text of a project description: no images, links as 'text (url)'.
+    Returns (text, truncated)."""
+    text = summary_html or ""
+    # Saved descriptions are entity encoded on write; decode once so the
+    # image and link patterns see real tags.
+    if "&lt;" in text and "<" not in text:
+        text = html.unescape(text)
+    text = _IMG_TAG_RE.sub(" ", text)
+    text = _LINK_RE.sub(lambda m: f"{m.group(2)} ({html.unescape(m.group(1))})", text)
+    text = _DATA_URI_RE.sub("", _strip_html(text))
+    if len(text) > _PROJECT_DESCRIPTION_MAX:
+        return text[:_PROJECT_DESCRIPTION_MAX].rstrip() + "…", True
+    return text, False
+
+
+def _compact_project_run(row):
+    status = row.get("status")
+    return {
+        "id": row.get("id"),
+        "name": row.get("name"),
+        "status": _human_run_status(status) if status else None,
+        "pipeline_id": row.get("pipelineId"),
+        "pipeline_name": row.get("pipelineName"),
+        "owner": row.get("owner"),
+        "created_at": row.get("createdAt"),
+    }
+
+
+def _find_start_here(via_client, run_id):
+    """The report path of a knowledge base START_HERE.md in this run, or None.
+    A run with no report (never launched, or failed early) has none."""
+    try:
+        files = via_client.reports.get_all_files(via_client.reports.fetch_report_data(str(run_id)))
+    except Exception as e:
+        logger.info(f"No report files for run {run_id}: {e}")
+        return None
+    if "file_path" not in getattr(files, "columns", []):
+        return None
+    for path in files["file_path"].dropna().astype(str):
+        if path == _KB_START_HERE or path.endswith("/" + _KB_START_HERE):
+            return path
+    return None
+
+
+@_tool()
+def get_project(project_id: str) -> str:
+    """
+    Show one project: its name, owner, description, the runs in it, and any
+    knowledge base a run carries. Works for a project shared with you, which
+    list_projects does not show. Use it when the user names a project
+    ("project 42") before looking for its runs.
+
+    A knowledge base is a folder of documents uploaded into a run's report,
+    found by its knowledge_base/START_HERE.md. When one is listed, read that
+    file first with load_file: it says what the other files hold and how to
+    answer questions about the project.
+
+    Args:
+        project_id: The project's numeric id.
+    """
+    try:
+        pid = str(project_id).strip().lstrip("#")
+        if not pid.isdigit():
+            raise ValueError(f"project_id must be a number, got {project_id!r}.")
+        via_client = get_client()
+        project = via_client.call(method="GET", endpoint=f"/api/v1/project/{pid}")
+        page = via_client.call(
+            method="GET",
+            endpoint=f"/api/v1/project/{pid}/runs",
+            params={"take": _PROJECT_RUNS_TAKE, "skip": 0, "sort": "createdAt", "order": "desc"},
+        )
+        rows = page.get("data", []) if isinstance(page, dict) else []
+        runs = [_compact_project_run(r) for r in rows]
+        run_total = page.get("total", len(runs)) if isinstance(page, dict) else len(runs)
+
+        checked = runs[:_PROJECT_KB_SCAN_RUNS]
+        knowledge_bases = []
+        for run in checked:
+            path = _find_start_here(via_client, run["id"])
+            if path:
+                knowledge_bases.append({"run_id": run["id"], "run_name": run["name"], "start_here": path})
+
+        description, truncated = _project_description(project.get("summary"))
+        name = project.get("name")
+        summary = f"Project {name} (id {pid}) has {run_total} run{'s' if run_total != 1 else ''}."
+        next_steps = []
+        if knowledge_bases:
+            kb = knowledge_bases[0]
+            summary += f" Run {kb['run_id']} carries a knowledge base; start with its START_HERE.md."
+            next_steps.extend(
+                f"Read load_file(report_id='{k['run_id']}', file_path='{k['start_here']}') "
+                "before answering questions about this project."
+                for k in knowledge_bases
+            )
+        if runs:
+            next_steps.append("get_run(run_id) or list_files(report_id) for a run's details and outputs.")
+        if run_total > len(runs):
+            next_steps.append(f"Only the newest {len(runs)} runs are listed; list_runs(search_query) finds others.")
+
+        data = {
+            "project": {
+                "id": project.get("id"),
+                "name": name,
+                "owner": project.get("owner"),
+                "own": project.get("own"),
+                "description": description,
+                "description_truncated": truncated,
+                "created_at": project.get("createdAt"),
+                "updated_at": project.get("updatedAt"),
+            },
+            "runs": runs,
+            "run_total": run_total,
+            "knowledge_bases": knowledge_bases,
+            "knowledge_base_runs_checked": len(checked),
+        }
+        return json.dumps(envelope(summary=summary, data=data, next_steps=next_steps), indent=2)
+    except Exception as e:
+        logger.error(f"Error getting project: {e}")
         return json.dumps({"error": str(e)})
 
 
