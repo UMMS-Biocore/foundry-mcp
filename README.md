@@ -136,6 +136,7 @@ Find, prepare, check, launch, follow and stop pipeline runs.
 | `create_vmeta_dataset`| Create an empty vmeta dataset (returns _id for run inputs)      |
 | `duplicate_run`       | Duplicate a run into a project/pipeline; returns `duplicatedRunId` |
 | `list_projects`       | List the projects you own                                      |
+| `get_project`         | One project's description, runs, and any knowledge base START_HERE.md in its runs (works for projects shared with you) |
 | `create_project`      | Create a private project                                       |
 | `list_pipelines`      | Search every pipeline you can read                             |
 | `create_run`          | Create a new run of a pipeline; returns its form, your run environments and a proposed execution directory |

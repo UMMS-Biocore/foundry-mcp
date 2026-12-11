@@ -3,7 +3,14 @@
 ## [Unreleased]
 
 ### Added
-- **Tool annotations on every tool**: all 127 tools now declare the MCP hints
+- **`get_project`**: show one project by id, including one shared with you,
+  which `list_projects` leaves out. It returns the name, owner, the
+  description as plain text (inline images dropped, link targets kept), the
+  newest 100 runs with status and pipeline, and any knowledge base found in
+  the newest 10 runs: a report file ending in `knowledge_base/START_HERE.md`,
+  with the `load_file` call that reads it. Asked about a project by its number, Claude
+  can now find the run that holds its documents.
+- **Tool annotations on every tool**: all 128 tools now declare the MCP hints
   `readOnlyHint`, `destructiveHint` and `openWorldHint`, so a client can tell
   which tools only read, which may delete, overwrite or stop something, and
   which reach past Foundry Connect (a git repository, a public sequence

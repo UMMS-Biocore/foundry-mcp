@@ -42,6 +42,7 @@ _GROUPS = {
         "list_run_environments",
         "get_run_advanced_settings",
         "list_projects",
+        "get_project",
         "list_pipelines",
         "list_featured_pipelines",
         "recommend_pipeline",
