@@ -136,7 +136,12 @@ Find, prepare, check, launch, follow and stop pipeline runs.
 | `create_vmeta_dataset`| Create an empty vmeta dataset (returns _id for run inputs)      |
 | `duplicate_run`       | Duplicate a run into a project/pipeline; returns `duplicatedRunId` |
 | `list_projects`       | List the projects you own                                      |
-| `get_project`         | One project's description, runs, and any knowledge base START_HERE.md in its runs (works for projects shared with you) |
+| `get_project`         | One project's description, runs, studies and the knowledge bases in scope (works for projects shared with you) |
+| `get_study`           | One study's summary, linked projects and the knowledge bases in scope |
+| `list_knowledge_bases` | Knowledge bases in scope for a project or a study, or all you can open |
+| `search_knowledge_base` | Search one knowledge base: source titles, claims and matching text |
+| `read_knowledge_source` | Read one source file of a knowledge base                      |
+| `list_knowledge_claims` | The claims recorded in a knowledge base, with quote and citation |
 | `create_project`      | Create a private project                                       |
 | `list_pipelines`      | Search every pipeline you can read                             |
 | `create_run`          | Create a new run of a pipeline; returns its form, your run environments and a proposed execution directory |
