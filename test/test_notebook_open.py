@@ -469,6 +469,40 @@ def test_list_still_works_when_the_options_cannot_be_read(via_client, http):
     assert "run_environment" not in out["launches"][0]
 
 
+# ------------------------------------------------------------------ the biomni kind
+
+
+def test_biomni_is_a_cluster_kind():
+    assert "biomni" in hpc_apps.CLUSTER_KINDS
+    assert "biomni" not in hpc_apps.EXECUTABLE_KINDS
+    assert "biomni" not in hpc_apps.UNSUPPORTED_KINDS
+
+
+def test_list_names_a_biomni_launch_when_the_options_cannot_be_read(via_client, http):
+    rows = [_view(app_id=14, app_name="Biomni")]
+    http.side_effect = [_response(200, rows), _response(500, {"error": "x"})]
+    out = json.loads(server.hpc_app_list())
+    assert out["launches"][0]["app_kind"] == "biomni"
+
+
+def test_a_running_biomni_launch_is_reused_by_its_name(via_client, http):
+    # App 14 is not in the options, so the kind comes from the launch name.
+    rows = [_view(L2, "running", app_id=14, app_name="Biomni agent"), _view(L1, "running")]
+    http.side_effect = [_response(200, OPTIONS), _response(200, rows)]
+    out = json.loads(server.notebook_open(app="biomni"))
+    assert out["launch_id"] == L2
+    assert out["app"] == "biomni"
+    assert out["reused"] is True
+    assert out["can_run_code"] is False
+    assert "open_link" in out["next_step"]
+    assert _posts(http) == []
+
+
+def test_the_not_supported_answer_names_every_cluster_kind(via_client, http):
+    out = json.loads(server.notebook_open(app="rstudio"))
+    assert out["message"].endswith("marimo, jupyter, shiny and biomni are.")
+
+
 # ------------------------------------------------------------- no secret in answers
 
 LEAKY = {

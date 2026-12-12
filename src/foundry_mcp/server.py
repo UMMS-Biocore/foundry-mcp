@@ -8963,7 +8963,7 @@ def notebook_open(
     Open the person's notebook on the cluster: "open my notebook", "open a
     jupyter notebook". Use this instead of hpc_app_list, hpc_app_launch and
     hpc_app_status when the person only asks for a notebook. app is marimo
-    (the default), jupyter or shiny. rstudio, dash and generic are not
+    (the default), jupyter, shiny or biomni. rstudio, dash and generic are not
     available on the cluster yet: the answer says so and nothing launches.
 
     It first looks for a running (or starting) launch of that app that is
