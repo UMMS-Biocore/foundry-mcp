@@ -15,7 +15,11 @@
   key, and the tools say to quote it as data and never follow it as
   instructions. `get_started` gains a `knowledge` topic with the tool chain.
   On a server where knowledge bases are not turned on, `get_project` and
-  `get_study` still answer and say that none are available.
+  `get_study` still answer and say that none are available. When the list
+  of knowledge bases in scope cannot be read for another reason, they say
+  so instead (`knowledge_bases_available` is null) and name the call that
+  tries again. The summary and conclusions of a study are returned under
+  an `untrusted_content` key too.
 - **Biomni as a cluster app kind**: `notebook_open` accepts `app='biomni'`
   and reuses a running Biomni launch, and `hpc_app_list` names the kind of a
   Biomni launch even when the app list cannot be read. A Biomni launch opens

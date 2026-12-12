@@ -40,6 +40,11 @@ def _client(project=PROJECT, runs=RUNS, files_by_run=None):
             return project
         if endpoint == "/api/v1/project/3072/runs":
             return runs
+        if endpoint == "/api/v1/project/3072/knowledge-bases":
+            # This file models a server that does not offer knowledge bases.
+            error = RuntimeError("Error 305: Not Found")
+            error.status_code = 404
+            raise error
         raise AssertionError(f"unexpected call {method} {endpoint}")
 
     client.call.side_effect = call
