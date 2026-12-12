@@ -651,7 +651,7 @@ def _kind_of(launch: dict, options: dict) -> str:
         if app_row.get("appId") == launch.get("appId") and app_row.get("kind"):
             return str(app_row["kind"]).lower()
     name = str(launch.get("appName") or "").lower()
-    for kind in ("marimo", "jupyter", "shiny", "rstudio", "dash"):
+    for kind in (*CLUSTER_KINDS, "rstudio", "dash"):
         if kind in name:
             return kind
     return ""
@@ -1019,7 +1019,7 @@ def operation_status(call: Call, launch_id: str, op_id: str, wait_seconds: int):
 # ---------------------------------------------------------------- notebook_open
 
 # Kinds the cluster can launch today, and the one that can run code for an assistant.
-CLUSTER_KINDS = ("marimo", "jupyter", "shiny")
+CLUSTER_KINDS = ("marimo", "jupyter", "shiny", "biomni")
 EXECUTABLE_KINDS = ("marimo",)
 # The server refuses these at launch with app_kind_not_supported.
 UNSUPPORTED_KINDS = ("rstudio", "dash", "generic")
@@ -1052,11 +1052,12 @@ def caller_key(hostname, auth) -> str:
 
 
 def _not_supported(kind: str) -> dict:
+    available = f"{', '.join(CLUSTER_KINDS[:-1])} and {CLUSTER_KINDS[-1]}"
     return {
         "state": "not_supported",
         "reason": "app_kind_not_supported",
         "app": kind,
-        "message": f"{kind} is not available on the cluster yet. marimo, jupyter and shiny are.",
+        "message": f"{kind} is not available on the cluster yet. {available} are.",
         "next_step": "Tell the person that, and offer marimo or jupyter instead. Do not launch anything.",
     }
 
