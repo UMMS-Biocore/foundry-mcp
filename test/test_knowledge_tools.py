@@ -2,6 +2,8 @@
 project or a study, search, reading a source, and listing claims. Every tool
 only reads, and knowledge base text stays under an untrusted_content key."""
 import json
+
+import pytest
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -91,6 +93,13 @@ def _client(routes):
     client.reports.fetch_report_data.side_effect = lambda rid: {"run": str(rid)}
     client.reports.get_all_files.side_effect = lambda _: pd.DataFrame([], columns=["file_path", "processName"])
     return client
+
+
+def _http_error(status, text):
+    """An SDK error that carries the HTTP status of the answer behind it."""
+    error = RuntimeError(text)
+    error.status_code = status
+    return error
 
 
 def _run(tool, client, *args, **kwargs):
@@ -390,12 +399,30 @@ class TestGetProjectKnowledge:
     def test_a_server_without_knowledge_bases_still_shows_the_project(self):
         client = _client(self._routes(**{
             "/api/v1/studies/by-project/3072": RuntimeError("500"),
-            "/api/v1/project/3072/knowledge-bases": RuntimeError("404 Not Found"),
+            "/api/v1/project/3072/knowledge-bases": _http_error(404, "Error 305: Not Found"),
         }))
         out = _run(server.get_project, client, "3072")
         assert out["data"]["project"]["name"] == "EC"
         assert out["data"]["studies"] == []
         assert out["data"]["knowledge_bases_available"] is False
+        assert "could not be read" not in out["summary"]
+
+    @pytest.mark.parametrize("failure", [
+        _http_error(403, "Error 304: Forbidden"),
+        _http_error(500, "Error 306: Internal Server Error"),
+        RuntimeError("Error 206: Request to endpoint failed."),
+    ])
+    def test_a_scope_that_cannot_be_read_is_not_reported_as_knowledge_bases_being_off(self, failure):
+        client = _client(self._routes(**{
+            "/api/v1/studies/by-project/3072": [],
+            "/api/v1/project/3072/knowledge-bases": failure,
+        }))
+        out = _run(server.get_project, client, "3072")
+        assert out["data"]["project"]["name"] == "EC"
+        assert out["data"]["knowledge_bases_in_scope"] == []
+        assert out["data"]["knowledge_bases_available"] is None
+        assert "could not be read" in out["summary"]
+        assert "list_knowledge_bases(project_id='3072')" in json.dumps(out["next_steps"])
 
     def test_a_knowledge_base_name_never_reaches_the_summary_or_next_steps(self):
         scope = {"items": [{"kb": _summary(name=HOSTILE), "via": {"kind": "project", "id": 3072, "name": HOSTILE},
@@ -437,8 +464,9 @@ class TestGetStudy:
         out = _run(server.get_study, client, "#7")
         study = out["data"]["study"]
         assert study["name"] == "Vascular" and study["owner"] == "Pat Doe"
-        assert study["summary"] == "Shear & flow"
-        assert study["conclusions"] == ""
+        assert study["summary"] == {"untrusted_content": "Shear & flow"}
+        assert study["conclusions"] == {"untrusted_content": ""}
+        assert out["data"]["knowledge_bases_available"] is True
         assert out["data"]["projects"] == [{"id": 3072, "name": "EC", "owner": "Pat Doe"}]
         assert _params(client, "/api/v1/studies/7/knowledge-bases") == {"scope": "all", "includeProjects": "true"}
         assert len(out["data"]["knowledge_bases_in_scope"]) == 2
@@ -456,6 +484,40 @@ class TestGetStudy:
         assert out["data"]["knowledge_bases_in_scope"] == []
         assert "knowledge base" not in out["summary"].lower()
         assert "next_steps" not in out
+
+    def test_member_written_study_text_stays_inside_the_untrusted_envelope(self):
+        client = _client({
+            "/api/v1/studies/7": {**STUDY, "summary": f"<p>{HOSTILE}</p>", "conclusions": HOSTILE},
+            "/api/v1/studies/7/projects": [],
+            "/api/v1/studies/7/knowledge-bases": EMPTY_SCOPE,
+        })
+        out = _run(server.get_study, client, "7")
+        assert "terminate_run" in json.dumps(out["data"]["study"])
+        assert "terminate_run" not in json.dumps(_outside_untrusted(out["data"]["study"]))
+        assert "terminate_run" not in out["summary"]
+
+    def test_a_server_without_knowledge_bases_still_shows_the_study(self):
+        client = _client({
+            "/api/v1/studies/7": STUDY,
+            "/api/v1/studies/7/projects": [],
+            "/api/v1/studies/7/knowledge-bases": _http_error(404, "Error 305: Not Found"),
+        })
+        out = _run(server.get_study, client, "7")
+        assert out["data"]["study"]["name"] == "Vascular"
+        assert out["data"]["knowledge_bases_available"] is False
+        assert "could not be read" not in out["summary"]
+
+    def test_a_study_scope_that_cannot_be_read_is_reported_as_unread(self):
+        client = _client({
+            "/api/v1/studies/7": STUDY,
+            "/api/v1/studies/7/projects": [],
+            "/api/v1/studies/7/knowledge-bases": _http_error(500, "Error 306: Internal Server Error"),
+        })
+        out = _run(server.get_study, client, "7")
+        assert out["data"]["study"]["name"] == "Vascular"
+        assert out["data"]["knowledge_bases_available"] is None
+        assert "could not be read" in out["summary"]
+        assert "list_knowledge_bases(study_id='7')" in json.dumps(out["next_steps"])
 
     def test_study_id_must_be_a_number(self):
         client = _client({})
