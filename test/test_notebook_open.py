@@ -498,6 +498,25 @@ def test_a_running_biomni_launch_is_reused_by_its_name(via_client, http):
     assert _posts(http) == []
 
 
+def test_app_execute_on_a_biomni_launch_says_code_is_not_supported(via_client, http):
+    biomni = _view(L2, "running", app_id=14, app_name="Biomni agent")
+    http.side_effect = [_response(200, OPTIONS), _response(200, [biomni])]
+    server.notebook_open(app="biomni")
+    http.side_effect = [_response(200, biomni), _response(200, OPTIONS)]
+    out = json.loads(_text(server.app_execute(op="cells")))
+    assert out["state"] == "not_supported"
+    assert out["reason"] == "app_kind_not_executable"
+    assert out["open_link"] == f"{HOST}/compute/open/cluster-app:{L2}"
+    assert _posts(http) == []
+
+
+def test_get_started_routes_a_biomni_request_to_the_notebook_recipe():
+    out = json.loads(server.get_started(topic="open biomni on the cluster"))
+    recipes = out["data"]["recipes"]
+    assert [r["id"] for r in recipes] == ["open_a_notebook"]
+    assert "biomni" in " ".join(recipes[0]["steps"])
+
+
 def test_the_not_supported_answer_names_every_cluster_kind(via_client, http):
     out = json.loads(server.notebook_open(app="rstudio"))
     assert out["message"].endswith("marimo, jupyter, shiny and biomni are.")
