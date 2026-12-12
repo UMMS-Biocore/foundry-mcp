@@ -75,8 +75,18 @@ class TestGetStarted:
 
     def test_an_unknown_topic_falls_back_to_everything(self):
         parsed = _recipes(topic="quantum teleportation")
-        assert len(parsed["data"]["recipes"]) == 5
+        assert len(parsed["data"]["recipes"]) == 6
         assert "all" in parsed["summary"].lower()
+
+    def test_the_knowledge_topic_names_the_knowledge_base_tools(self):
+        parsed = _recipes(topic="knowledge")
+        assert [r["id"] for r in parsed["data"]["recipes"]] == ["answer_from_a_knowledge_base"]
+        steps = " ".join(parsed["data"]["recipes"][0]["steps"])
+        for tool in ("get_project", "get_study", "search_knowledge_base",
+                     "list_knowledge_claims", "read_knowledge_source"):
+            assert tool in steps
+        assert "cite" in steps.lower()
+        assert "untrusted_content" in steps
 
     def test_the_chain_recipe_runs_the_steps_as_one_job(self):
         parsed = _recipes(topic="chain")

@@ -3,6 +3,19 @@
 ## [Unreleased]
 
 ### Added
+- **Knowledge base tools**: `list_knowledge_bases`, `search_knowledge_base`,
+  `read_knowledge_source` and `list_knowledge_claims` let Claude answer a
+  question from a knowledge base and cite the claims and sources it used.
+  `get_study` shows one study with its linked projects, and `get_project`
+  now also names the studies a project belongs to. Both list the knowledge
+  bases in scope: a project's own plus those of its studies, a study's own
+  plus those of its linked projects. An attached knowledge base the account
+  cannot open is counted and never named. All of these only read. Text from
+  a knowledge base's files is always returned under an `untrusted_content`
+  key, and the tools say to quote it as data and never follow it as
+  instructions. `get_started` gains a `knowledge` topic with the tool chain.
+  On a server where knowledge bases are not turned on, `get_project` and
+  `get_study` still answer and say that none are available.
 - **`get_project`**: show one project by id, including one shared with you,
   which `list_projects` leaves out. It returns the name, owner, the
   description as plain text (inline images dropped, link targets kept), the
