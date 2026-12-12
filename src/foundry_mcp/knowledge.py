@@ -4,10 +4,14 @@ or a study, searching one, reading a source file, and listing its claims.
 
 A knowledge base holds text written by its contributors or copied from
 papers. Every such text leaves this module under an `untrusted_content` key,
-so a client can tell it from Foundry Connect's own words. Nothing here
-writes.
+so a client can tell it from Foundry Connect's own words. That covers file
+content, titles, snippets and claim fields, and also member written names
+and topics. A value a contributor may have chosen that the next call needs
+as it is (a file path, a claim id, a feature name) is returned bare only
+when it is a plain token that cannot carry a sentence. Nothing here writes.
 """
 
+import re
 import uuid
 
 from .utils import envelope
@@ -28,12 +32,20 @@ NOT_FOUND_HINT = (
 SEARCH_QUERY_MAX = 200
 SEARCH_LIMIT_DEFAULT = 20
 SEARCH_LIMIT_MAX = 50
+LIST_LIMIT_DEFAULT = 50
 LIST_LIMIT_MAX = 200
+CLAIMS_LIMIT_DEFAULT = 100
 CLAIMS_LIMIT_MAX = 500
 SOURCE_PATH_MAX = 1024
 # A source file can be megabytes long; only this much text reaches the chat.
 SOURCE_TEXT_MAX = 100_000
 CLAIM_KINDS = ("observation", "interpretation")
+INDEX_STATES = ("ok", "failed", "stale")
+BODY_SEARCH_STATES = ("ok", "skipped", "truncated", "timed_out", "unavailable")
+
+# A path, id or status made only of these characters cannot carry a sentence,
+# so it is returned as it is and can be passed straight to the next call.
+_PLAIN_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@+:-]{0,1023}")
 
 
 def kb_uuid(value) -> str:
@@ -46,15 +58,41 @@ def kb_uuid(value) -> str:
         )
 
 
+def _uuid_or_none(value):
+    try:
+        return kb_uuid(value)
+    except ValueError:
+        return None
+
+
 def numeric_id(value, label: str) -> str:
     text = str(value).strip().lstrip("#")
-    if not text.isdigit():
+    if not (text.isascii() and text.isdigit()):
         raise ValueError(f"{label} must be a number, got {value!r}.")
     return text
 
 
-def _clamp(value, low: int, high: int) -> int:
-    return max(low, min(int(value), high))
+def _int_or_none(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def _clamp(value, low: int, high: int, default: int) -> int:
+    number = _int_or_none(value)
+    return max(low, min(default if number is None else number, high))
+
+
+def _dicts(rows) -> list:
+    """The dict entries of a list the backend sent; anything else is dropped."""
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _wrapped(value):
@@ -64,40 +102,66 @@ def _wrapped(value):
     return {"untrusted_content": value}
 
 
+def _text(value):
+    """Free text a member wrote (a name, a topic) in the envelope, or None."""
+    return None if value is None else _wrapped(value)
+
+
+def _plain(value):
+    """A value a contributor may have chosen (a file path, a claim id, a
+    feature name): returned as it is when it is a number or a plain token,
+    and inside the untrusted envelope when it is anything else."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str) and _PLAIN_VALUE.fullmatch(value):
+        return value
+    return _wrapped(value)
+
+
+def _one_of(value, allowed):
+    return value if isinstance(value, str) and value in allowed else None
+
+
 def _read_state(response) -> dict:
-    env = response.get("envelope") or {}
+    env = _dict(_dict(response).get("envelope"))
     return {
-        "commit": env.get("usedCommit"),
-        "index_state": env.get("indexState"),
+        "commit": _plain(env.get("usedCommit")),
+        "index_state": _one_of(env.get("indexState"), INDEX_STATES),
         "stale": bool(env.get("stale")),
     }
 
 
 def compact_kb(summary) -> dict:
+    summary = _dict(summary)
     return {
-        "uuid": summary.get("uuid"),
-        "name": summary.get("name"),
-        "topic": summary.get("topic"),
-        "claim_count": summary.get("claimCount"),
-        "index_state": summary.get("indexState"),
+        "uuid": _uuid_or_none(summary.get("uuid")),
+        "name": _text(summary.get("name")),
+        "topic": _text(summary.get("topic")),
+        "claim_count": _int_or_none(summary.get("claimCount")),
+        "index_state": _one_of(summary.get("indexState"), INDEX_STATES),
         "stale": bool(summary.get("stale")),
     }
 
 
 def _via(via) -> dict:
-    via = via or {}
-    return {"kind": via.get("kind"), "id": via.get("id"), "name": via.get("name")}
+    via = _dict(via)
+    return {
+        "kind": _one_of(via.get("kind"), ("project", "study")),
+        "id": _int_or_none(via.get("id")),
+        "name": _text(via.get("name")),
+    }
 
 
 def _compact_scope(response):
     """(knowledge bases, hidden count) of a scope answer."""
+    response = _dict(response)
     items = []
-    for item in response.get("items") or []:
-        row = compact_kb(item.get("kb") or {})
+    for item in _dicts(response.get("items")):
+        row = compact_kb(item.get("kb"))
         row["attached_to"] = _via(item.get("via"))
-        row["also_attached_to"] = [_via(v) for v in item.get("alsoVia") or []]
+        row["also_attached_to"] = [_via(v) for v in _dicts(item.get("alsoVia"))]
         items.append(row)
-    return items, int(response.get("hiddenCount") or 0)
+    return items, max(0, _int_or_none(response.get("hiddenCount")) or 0)
 
 
 def project_scope(client, project_id: str):
@@ -132,15 +196,18 @@ def scope_summary(items, hidden: int) -> str:
 
 
 def scope_next_steps(items) -> list:
-    if not items:
+    """The search call for the first knowledge base. Only a well formed uuid
+    is ever written into it."""
+    first = next((k["uuid"] for k in items if k.get("uuid")), None)
+    if not first:
         return []
     return [
-        f"search_knowledge_base(kb_uuid='{kb_uuid(items[0]['uuid'])}', query='<the key terms of the question>') "
+        f"search_knowledge_base(kb_uuid='{first}', query='<the key terms of the question>') "
         "to answer from the knowledge base. Cite the claims and source paths it returns.",
     ]
 
 
-def list_knowledge_bases(client, project_id="", study_id="", limit=50, after_id=0) -> dict:
+def list_knowledge_bases(client, project_id="", study_id="", limit=LIST_LIMIT_DEFAULT, after_id=0) -> dict:
     project_id, study_id = str(project_id or "").strip(), str(study_id or "").strip()
     if project_id and study_id:
         raise ValueError("Give project_id or study_id, not both.")
@@ -154,26 +221,29 @@ def list_knowledge_bases(client, project_id="", study_id="", limit=50, after_id=
         summary = scope_summary(items, hidden) or f"No knowledge base is attached to {where}."
         return envelope(
             summary=summary,
-            data={"knowledge_bases": items, "hidden_count": hidden},
+            data={"notice": UNTRUSTED_NOTICE, "knowledge_bases": items, "hidden_count": hidden},
             next_steps=scope_next_steps(items),
         )
 
-    params = {"limit": _clamp(limit, 1, LIST_LIMIT_MAX)}
-    if int(after_id or 0) > 0:
-        params["afterId"] = int(after_id)
-    page = client.call(method="GET", endpoint=KB_ENDPOINT, params=params)
+    params = {"limit": _clamp(limit, 1, LIST_LIMIT_MAX, LIST_LIMIT_DEFAULT)}
+    after = _int_or_none(after_id) or 0
+    if after > 0:
+        params["afterId"] = after
+    page = _dict(client.call(method="GET", endpoint=KB_ENDPOINT, params=params))
     items = []
-    for row in page.get("items") or []:
+    for row in _dicts(page.get("items")):
         kb = compact_kb(row)
-        kb["projects"] = [{"id": p.get("id"), "name": p.get("name")} for p in row.get("projects") or []]
+        kb["projects"] = [
+            {"id": _int_or_none(p.get("id")), "name": _text(p.get("name"))} for p in _dicts(row.get("projects"))
+        ]
         items.append(kb)
-    next_after = page.get("nextAfterId")
+    next_after = _int_or_none(page.get("nextAfterId"))
     next_steps = scope_next_steps(items)
     if next_after is not None:
-        next_steps.append(f"More exist: list_knowledge_bases(after_id={int(next_after)}).")
+        next_steps.append(f"More exist: list_knowledge_bases(after_id={next_after}).")
     return envelope(
         summary=f"{len(items)} knowledge base{'s' if len(items) != 1 else ''} this account can open.",
-        data={"knowledge_bases": items, "next_after_id": next_after},
+        data={"notice": UNTRUSTED_NOTICE, "knowledge_bases": items, "next_after_id": next_after},
         next_steps=next_steps,
     )
 
@@ -181,16 +251,21 @@ def list_knowledge_bases(client, project_id="", study_id="", limit=50, after_id=
 def _search_hit(hit) -> dict:
     kind = hit.get("kind")
     if kind == "title":
-        return {"kind": kind, "path": hit.get("path"), "title": _wrapped(hit.get("title"))}
+        return {"kind": "title", "path": _plain(hit.get("path")), "title": _wrapped(hit.get("title"))}
     if kind == "claim":
         return {
-            "kind": kind,
-            "claim_id": hit.get("claimId"),
-            "source_path": hit.get("sourcePath"),
-            "line": hit.get("lineNo"),
+            "kind": "claim",
+            "claim_id": _plain(hit.get("claimId")),
+            "source_path": _plain(hit.get("sourcePath")),
+            "line": _int_or_none(hit.get("lineNo")),
             "claim": _wrapped(hit.get("claim")),
         }
-    return {"kind": kind, "path": hit.get("path"), "line": hit.get("line"), "text": _wrapped(hit.get("text"))}
+    return {
+        "kind": "body",
+        "path": _plain(hit.get("path")),
+        "line": _int_or_none(hit.get("line")),
+        "text": _wrapped(hit.get("text")),
+    }
 
 
 def search_knowledge_base(client, kb, query, limit=SEARCH_LIMIT_DEFAULT) -> dict:
@@ -200,10 +275,10 @@ def search_knowledge_base(client, kb, query, limit=SEARCH_LIMIT_DEFAULT) -> dict
         raise ValueError("query is required: the key terms of the question.")
     if len(q) > SEARCH_QUERY_MAX:
         raise ValueError(f"query is at most {SEARCH_QUERY_MAX} characters. Search for the key terms, not the whole question.")
-    take = _clamp(limit, 1, SEARCH_LIMIT_MAX)
-    response = client.call(method="GET", endpoint=f"{KB_ENDPOINT}/{kb}/search", params={"q": q})
-    data = response.get("data") or {}
-    found = data.get("hits") or []
+    take = _clamp(limit, 1, SEARCH_LIMIT_MAX, SEARCH_LIMIT_DEFAULT)
+    response = _dict(client.call(method="GET", endpoint=f"{KB_ENDPOINT}/{kb}/search", params={"q": q}))
+    data = _dict(response.get("data"))
+    found = _dicts(data.get("hits"))
     hits = [_search_hit(h) for h in found[:take]]
     truncated = bool(data.get("truncated")) or len(found) > take
     state = _read_state(response)
@@ -212,7 +287,6 @@ def search_knowledge_base(client, kb, query, limit=SEARCH_LIMIT_DEFAULT) -> dict
         summary += " More matched than are shown; narrow the query."
     if state["stale"]:
         summary += " The index is behind the newest content, so recent additions may be missing."
-    next_steps = []
     if hits:
         next_steps = [
             f"read_knowledge_source(kb_uuid='{kb}', path='<a hit path that starts with raw/>') reads a source in full.",
@@ -227,7 +301,7 @@ def search_knowledge_base(client, kb, query, limit=SEARCH_LIMIT_DEFAULT) -> dict
             "notice": UNTRUSTED_NOTICE,
             "hits": hits,
             "truncated": truncated,
-            "body_search": data.get("bodySearch"),
+            "body_search": _one_of(data.get("bodySearch"), BODY_SEARCH_STATES),
             **state,
         },
         next_steps=next_steps,
@@ -250,9 +324,13 @@ def _source_path(path) -> str:
 def read_knowledge_source(client, kb, path) -> dict:
     kb = kb_uuid(kb)
     source_path = _source_path(path)
-    response = client.call(method="GET", endpoint=f"{KB_ENDPOINT}/{kb}/sources/file", params={"path": source_path})
-    view = response.get("data") or {}
-    encoding = view.get("encoding")
+    response = _dict(client.call(
+        method="GET", endpoint=f"{KB_ENDPOINT}/{kb}/sources/file", params={"path": source_path}
+    ))
+    view = _dict(response.get("data"))
+    encoding = _one_of(view.get("encoding"), ("utf8", "base64"))
+    warning = _one_of(view.get("warning"), ("symlink", "gitlink"))
+    provenance = view.get("provenance")
     content, truncated = None, False
     raw = view.get("content")
     if encoding == "utf8" and raw is not None:
@@ -261,22 +339,24 @@ def read_knowledge_source(client, kb, path) -> dict:
         if len(text) > SOURCE_TEXT_MAX:
             text, truncated = text[:SOURCE_TEXT_MAX], True
         content = {"untrusted_content": text}
-    size = view.get("sizeBytes")
     if content is not None:
         summary = "Source text" + (f", cut to the first {SOURCE_TEXT_MAX} characters." if truncated else ".")
-    elif view.get("warning"):
+    elif warning:
         summary = "This entry is a link, not a file, and has no text to read."
-    else:
+    elif encoding == "base64":
         summary = "This source is not text (for example a PDF or an image), so its content is not returned."
+    else:
+        summary = "This source has no text content to return."
     return envelope(
         summary=summary,
         data={
             "notice": UNTRUSTED_NOTICE,
-            "path": source_path,
-            "size_bytes": size,
+            # The caller's own path, checked above; not echoed from the answer.
+            "path": _plain(source_path),
+            "size_bytes": _int_or_none(view.get("sizeBytes")),
             "encoding": encoding,
-            "provenance": view.get("provenance"),
-            "warning": view.get("warning"),
+            "provenance": None if provenance is None else _wrapped(provenance),
+            "warning": warning,
             "content": content,
             "content_truncated": truncated,
             **_read_state(response),
@@ -285,9 +365,16 @@ def read_knowledge_source(client, kb, path) -> dict:
     )
 
 
-def list_knowledge_claims(client, kb, feature_ns="", feature_id="", kind="", anchored=None, after_id=0, limit=100) -> dict:
+def _feature(feature) -> dict:
+    feature = _dict(feature)
+    return {"ns": _plain(feature.get("ns")), "id": _plain(feature.get("id"))}
+
+
+def list_knowledge_claims(
+    client, kb, feature_ns="", feature_id="", kind="", anchored=None, after_id=0, limit=CLAIMS_LIMIT_DEFAULT
+) -> dict:
     kb = kb_uuid(kb)
-    params = {"limit": _clamp(limit, 1, CLAIMS_LIMIT_MAX)}
+    params = {"limit": _clamp(limit, 1, CLAIMS_LIMIT_MAX, CLAIMS_LIMIT_DEFAULT)}
     for key, value in (("featureNs", feature_ns), ("featureId", feature_id)):
         value = str(value or "").strip()
         if len(value) > 255:
@@ -301,29 +388,30 @@ def list_knowledge_claims(client, kb, feature_ns="", feature_id="", kind="", anc
         params["kind"] = kind
     if anchored is not None:
         params["anchored"] = "true" if anchored else "false"
-    if int(after_id or 0) > 0:
-        params["afterId"] = int(after_id)
-    response = client.call(method="GET", endpoint=f"{KB_ENDPOINT}/{kb}/claims", params=params)
-    data = response.get("data") or {}
+    after = _int_or_none(after_id) or 0
+    if after > 0:
+        params["afterId"] = after
+    response = _dict(client.call(method="GET", endpoint=f"{KB_ENDPOINT}/{kb}/claims", params=params))
+    data = _dict(response.get("data"))
     claims = [
         {
-            "claim_id": c.get("claimId"),
-            "source_path": c.get("sourcePath"),
-            "line": c.get("lineNo"),
-            "kind": c.get("kind"),
-            "status": c.get("status"),
-            "anchored": c.get("anchored"),
-            "feature": c.get("feature"),
+            "claim_id": _plain(c.get("claimId")),
+            "source_path": _plain(c.get("sourcePath")),
+            "line": _int_or_none(c.get("lineNo")),
+            "kind": _one_of(c.get("kind"), CLAIM_KINDS),
+            "status": _plain(c.get("status")),
+            "anchored": bool(c.get("anchored")),
+            "feature": _feature(c.get("feature")),
             "claim": _wrapped(c.get("claim")),
         }
-        for c in data.get("claims") or []
+        for c in _dicts(data.get("claims"))
     ]
-    next_after = data.get("nextAfterId")
+    next_after = _int_or_none(data.get("nextAfterId"))
     next_steps = []
     if claims:
         next_steps.append("Cite a claim by its claim_id and source_path. read_knowledge_source reads the source it came from.")
     if next_after is not None:
-        next_steps.append(f"More exist: list_knowledge_claims(kb_uuid='{kb}', after_id={int(next_after)}) with the same filters.")
+        next_steps.append(f"More exist: list_knowledge_claims(kb_uuid='{kb}', after_id={next_after}) with the same filters.")
     return envelope(
         summary=f"{len(claims)} claim{'s' if len(claims) != 1 else ''}." + (" More follow." if next_after is not None else ""),
         data={"notice": UNTRUSTED_NOTICE, "claims": claims, "next_after_id": next_after, **_read_state(response)},
