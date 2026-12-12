@@ -16,6 +16,12 @@
   instructions. `get_started` gains a `knowledge` topic with the tool chain.
   On a server where knowledge bases are not turned on, `get_project` and
   `get_study` still answer and say that none are available.
+- **Biomni as a cluster app kind**: `notebook_open` accepts `app='biomni'`
+  and reuses a running Biomni launch, and `hpc_app_list` names the kind of a
+  Biomni launch even when the app list cannot be read. A Biomni launch opens
+  through its `open_link`; running code in it with `app_execute` is not
+  supported. The answer for a kind the cluster cannot launch now lists biomni
+  among the kinds it can.
 - **`get_project`**: show one project by id, including one shared with you,
   which `list_projects` leaves out. It returns the name, owner, the
   description as plain text (inline images dropped, link targets kept), the

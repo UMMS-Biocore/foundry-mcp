@@ -6988,11 +6988,11 @@ _RECIPES = [
         "id": "open_a_notebook",
         "name": "Open my notebook on the cluster",
         "when": "The user says 'open my notebook', 'open a jupyter notebook' or "
-                "asks for a marimo, jupyter or shiny app on the cluster. "
+                "asks for a marimo, jupyter, shiny or biomni app on the cluster. "
                 "Example sentences: 'Start my marimo notebook and open it', "
                 "'Add a cell that ...'.",
         "steps": [
-            "notebook_open(app='marimo') (or 'jupyter', 'shiny'): the whole "
+            "notebook_open(app='marimo') (or 'jupyter', 'shiny', 'biomni'): the whole "
             "open flow in one call. It reuses your running notebook when there "
             "is one. When the user's own message asks to start or open a "
             "notebook (for example 'Start my marimo notebook and open it'), "
@@ -7012,7 +7012,7 @@ _RECIPES = [
             "Then use app_execute for every edit the user asks for (for "
             "example 'Add a cell that ...'): op cells first, then create_cell "
             "or edit_cell, without asking which notebook (launch_id can be left "
-            "out). Jupyter and shiny open through open_link only: running code "
+            "out). Jupyter, shiny and biomni open through open_link only: running code "
             "in them is not supported yet.",
             "hpc_app_stop(launch_id) frees the cluster time when the user is "
             "done; confirm first, because unsaved work is lost.",
@@ -7075,7 +7075,7 @@ _RECIPES = [
 _RECIPE_TOPICS = {
     "answer_from_a_knowledge_base": ("knowledge", "study", "studies", "claim",
                                      "paper", "cite", "citation"),
-    "open_a_notebook": ("notebook", "marimo", "jupyter", "shiny"),
+    "open_a_notebook": ("notebook", "marimo", "jupyter", "shiny", "biomni"),
     "chain_workspace_steps": ("chain", "workspace", "several steps", "unattended",
                               "overnight", "close the laptop", "session open"),
     "start_an_analysis": ("start", "new", "begin", "analys", "launch", "run a",
@@ -9218,7 +9218,7 @@ def notebook_open(
     Open the person's notebook on the cluster: "open my notebook", "open a
     jupyter notebook". Use this instead of hpc_app_list, hpc_app_launch and
     hpc_app_status when the person only asks for a notebook. app is marimo
-    (the default), jupyter or shiny. rstudio, dash and generic are not
+    (the default), jupyter, shiny or biomni. rstudio, dash and generic are not
     available on the cluster yet: the answer says so and nothing launches.
 
     It first looks for a running (or starting) launch of that app that is
@@ -9340,7 +9340,7 @@ def app_execute(
     with is used while it still runs, else your single running marimo
     notebook. With several (or none) the answer is needs_choice with the
     candidates: ask the person, then call again with launch_id. Running code is
-    not supported for jupyter or shiny yet: the answer says so and gives the
+    not supported for jupyter, shiny or biomni yet: the answer says so and gives the
     open_link to open it.
 
     op is one of:
