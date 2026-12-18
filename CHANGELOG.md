@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **`save_knowledge_note`**: saves a note in a knowledge base. Without a slug
+  it creates the note; with a slug and `base_version` (the version the
+  caller read) it saves the next version, and older versions are kept. When
+  someone saved a newer version since, the refusal `note_moved` names
+  `newest_version` so the caller can read it, merge and save again. Every
+  call carries a `request_id` that a retry reuses, so a save whose answer
+  was lost never lands twice. Only a writer of the knowledge base can save.
 - **Knowledge base tools**: `list_knowledge_bases`, `search_knowledge_base`,
   `read_knowledge_source` and `list_knowledge_claims` let Claude answer a
   question from a knowledge base and cite the claims and sources it used.

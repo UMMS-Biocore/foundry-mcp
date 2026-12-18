@@ -109,6 +109,7 @@ _GROUPS = {
     ),
     # Creates new records in Foundry Connect. Nothing existing is changed.
     "WRITES": (
+        "save_knowledge_note",
         "create_vmeta_dataset",
         "create_run",
         "duplicate_run",

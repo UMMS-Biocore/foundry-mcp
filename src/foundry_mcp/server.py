@@ -58,6 +58,7 @@ from . import accessions as _accessions
 from . import hpc_apps as _hpc_apps
 from . import compute as _compute
 from . import knowledge as _knowledge
+from . import knowledge_notes as _knowledge_notes
 
 
 # Get logger for this module
@@ -3874,6 +3875,44 @@ def read_knowledge_source(kb_uuid: str, path: str) -> str:
         return json.dumps(_knowledge.read_knowledge_source(get_client(), kb_uuid, path), indent=2)
     except Exception as e:
         logger.error(f"Error reading a knowledge base source: {e}")
+        return _knowledge_error(e)
+
+
+@_tool()
+def save_knowledge_note(
+    kb_uuid: str, title: str, markdown: str, slug: str = "", base_version: int = 0, request_id: str = ""
+) -> str:
+    """
+    Save a note in a knowledge base. Without slug it creates a new note
+    (raw/notes/<slug>/v1.md, the slug comes from the title). With slug it
+    saves the next version, on top of base_version: the version you read,
+    the v<n> in raw/notes/<slug>/v<n>.md. Older versions are kept, so a
+    claim that cites one still resolves. Only a writer of the knowledge
+    base can save. Confirm the title and text with the user before saving.
+
+    When someone saved a newer version since base_version, the save is
+    refused with reason note_moved and newest_version: read that version,
+    merge the change into it, and save again with base_version set to it.
+
+    Each call gets a request_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that request_id: the note
+    is never saved twice. Leave request_id blank for a new save.
+
+    Args:
+        kb_uuid: The knowledge base uuid.
+        title: The note's title, 1 to 512 characters.
+        markdown: The note's text in Markdown, at most 1 MiB.
+        slug: Optional. The note to add a version to, as a save answered it.
+        base_version: With slug, the version the edit was made on.
+        request_id: Optional. The request_id of an earlier call to retry.
+    """
+    try:
+        result = _knowledge_notes.save_knowledge_note(
+            get_client(), kb_uuid, title, markdown, slug, base_version, request_id
+        )
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error saving a knowledge base note: {e}")
         return _knowledge_error(e)
 
 
