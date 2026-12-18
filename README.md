@@ -142,6 +142,7 @@ Find, prepare, check, launch, follow and stop pipeline runs.
 | `search_knowledge_base` | Search one knowledge base: source titles, claims and matching text |
 | `read_knowledge_source` | Read one source file of a knowledge base                      |
 | `list_knowledge_claims` | The claims recorded in a knowledge base, with quote and citation |
+| `save_knowledge_note` | Save a new note in a knowledge base, or the next version of one |
 | `create_project`      | Create a private project                                       |
 | `list_pipelines`      | Search every pipeline you can read                             |
 | `create_run`          | Create a new run of a pipeline; returns its form, your run environments and a proposed execution directory |
