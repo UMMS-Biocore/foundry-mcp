@@ -48,6 +48,7 @@ _GROUPS = {
         "search_knowledge_base",
         "read_knowledge_source",
         "list_knowledge_claims",
+        "skill_read",
         "list_pipelines",
         "list_featured_pipelines",
         "recommend_pipeline",

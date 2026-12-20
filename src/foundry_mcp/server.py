@@ -59,6 +59,7 @@ from . import hpc_apps as _hpc_apps
 from . import compute as _compute
 from . import knowledge as _knowledge
 from . import knowledge_notes as _knowledge_notes
+from . import skills as _skills
 
 
 # Get logger for this module
@@ -3914,6 +3915,51 @@ def save_knowledge_note(
     except Exception as e:
         logger.error(f"Error saving a knowledge base note: {e}")
         return _knowledge_error(e)
+
+
+def _skill_error(e: Exception) -> str:
+    """A skill tool's error. A refusal keeps the server's status, reason and
+    details, and says what to call next."""
+    if isinstance(e, _skills.SkillRefused):
+        result = {"error": e.message, "status": e.status, "reason": e.reason, "details": e.details}
+        steps = e.next_steps()
+        if steps:
+            result["next_steps"] = steps
+        return json.dumps(result)
+    if isinstance(e, ValueError):
+        return json.dumps({"error": str(e)})
+    return json.dumps(_server_refusal(e) or {"error": str(e), "hint": _skills.NOT_FOUND_SENTENCE})
+
+
+@_tool()
+def skill_read(tree_uuid: str, path: str = "", skill_uuid: str = "", version: str = "", file: str = "") -> str:
+    """
+    Read a skill, the lab knowledge Foundry Connect keeps as a SKILL.md with
+    supporting files, now or at an earlier version. Read only.
+
+    Pass tree_uuid and exactly one of path or skill_uuid. A path alone reads
+    the skill as it is now: its SKILL.md body and its file list. With version
+    or file, or with skill_uuid, it reads one file (SKILL.md unless file names
+    another) at that version, the newest one by default. A deleted skill read
+    with no version answers its last content and says it is deleted.
+
+    A binary file is named as binary and not shown. Text over 100000
+    characters is cut and says truncated. stale true means the tree could not
+    be brought up to date just now, so the answer may be out of date.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        path: The skill's path in the tree, such as lab/qc, from skills_browse.
+        skill_uuid: The skill uuid instead of path.
+        version: Optional. A version number (3 or #3), a semver or a commit, from skill_versions.
+        file: Optional. A file of the skill, such as reference/a.md. Defaults to SKILL.md.
+    """
+    try:
+        result = _skills.skill_read(get_client(), tree_uuid, path, skill_uuid, version, file)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error reading a skill: {e}")
+        return _skill_error(e)
 
 
 @_tool()
