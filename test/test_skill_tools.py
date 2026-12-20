@@ -349,3 +349,30 @@ class TestSkillDeletedList:
         assert out["data"]["skills"] == [{"uuid": SKILL, "last_path": "lab/qc",
                                           "deleted_at": "2026-12-10T00:00:00.000Z", "last_version": 3}]
         assert any("skill_versions" in step for step in out["next_steps"])
+
+
+WALK_ORDER = ["skills_catalog", "skills_browse", "skill_read", "skill_versions", "skill_diff", "skill_deleted_list"]
+
+
+class TestSkillGuidance:
+    def test_server_instructions_point_at_the_catalog(self):
+        text = server.mcp.instructions or ""
+        assert "skills_catalog" in text
+        assert "skills_browse" in text and "skill_read" in text
+
+    def test_use_skills_recipe_names_the_tools_in_walk_order(self):
+        out = json.loads(server.get_started(topic="use_skills"))
+        recipes = out["data"]["recipes"]
+        assert [r["id"] for r in recipes] == ["use_skills"]
+        text = " ".join(recipes[0]["steps"])
+        positions = [text.index(name + "(") for name in WALK_ORDER]
+        assert positions == sorted(positions)
+
+    @pytest.mark.parametrize("topic", ["skill", "skills", "lab knowledge", "Lab Knowledge for QC"])
+    def test_keywords_map_to_the_topic(self, topic):
+        out = json.loads(server.get_started(topic=topic))
+        assert [r["id"] for r in out["data"]["recipes"]] == ["use_skills"]
+
+    def test_knowledge_alone_still_maps_to_knowledge_bases(self):
+        out = json.loads(server.get_started(topic="knowledge"))
+        assert [r["id"] for r in out["data"]["recipes"]] == ["answer_from_a_knowledge_base"]

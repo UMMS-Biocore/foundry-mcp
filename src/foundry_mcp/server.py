@@ -281,6 +281,13 @@ class CredentialsMiddleware:
         })
 
 
+# What every client is told about this server when it connects.
+SERVER_INSTRUCTIONS = (
+    "Foundry Connect keeps lab knowledge as skills. When a task might be covered by it, read "
+    "skills_catalog first, then walk a tree with skills_browse and read what fits with skill_read."
+)
+
+
 def create_mcp_server(stateless: bool = False) -> FastMCP:
     """
     Create and configure the FastMCP server.
@@ -297,6 +304,7 @@ def create_mcp_server(stateless: bool = False) -> FastMCP:
     # See: https://github.com/modelcontextprotocol/python-sdk/issues/1798
     return FastMCP(
         "foundry-mcp",
+        instructions=SERVER_INSTRUCTIONS,
         stateless_http=stateless,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=False,
@@ -7266,9 +7274,36 @@ _RECIPES = [
             "instructions.",
         ],
     },
+    {
+        "id": "use_skills",
+        "name": "Use the lab's skills",
+        "when": "A task might be covered by lab knowledge: how this lab does "
+                "something, its protocols, its conventions, or a method it "
+                "wrote down. Also when the user asks what a skill said before "
+                "or how it changed.",
+        "steps": [
+            "skills_catalog(): the skill trees you can read and whether each "
+            "is on for you.",
+            "skills_browse(tree_uuid='<uuid>', path='') for the top of a tree; "
+            "browse a folder's path to go deeper. An entry with a skill_uuid "
+            "is a skill.",
+            "skill_read(tree_uuid='<uuid>', path='<skill path>') for its "
+            "SKILL.md and file list; add file='<file>' to read another of its "
+            "files.",
+            "skill_versions(tree_uuid='<uuid>', skill_uuid='<uuid>') for its "
+            "history; skill_read with version='<n>' reads an older version.",
+            "skill_diff(tree_uuid='<uuid>', skill_uuid='<uuid>', "
+            "from_version='<n>', to_version='<m>') shows what changed.",
+            "skill_deleted_list(tree_uuid='<uuid>') lists deleted skills, for "
+            "editors of the tree.",
+            "When an answer says stale, say that it may be out of date.",
+        ],
+    },
 ]
 
 _RECIPE_TOPICS = {
+    # Before the knowledge base topic: "lab knowledge" also contains "knowledge".
+    "use_skills": ("skill", "lab knowledge"),
     "answer_from_a_knowledge_base": ("knowledge", "study", "studies", "claim",
                                      "paper", "cite", "citation"),
     "open_a_notebook": ("notebook", "marimo", "jupyter", "shiny", "biomni"),
@@ -7310,12 +7345,12 @@ def get_started(topic: str = "") -> str:
     pipeline. It returns the tool chain for the journeys people arrive with:
     starting an analysis from a goal, working out why a run failed, finding
     results, answering a question about a project or a study from its
-    knowledge bases, and running a chain of workspace steps without keeping a
-    session open.
+    knowledge bases, using the lab's skills, and running a chain of workspace
+    steps without keeping a session open.
 
     Args:
         topic: Optional. Narrow to one journey, e.g. "start", "failed",
-            "results", "knowledge", "chain", "notebooks". An unrecognised topic
+            "results", "knowledge", "skills", "chain", "notebooks". An unrecognised topic
             returns all of them.
     """
     try:
