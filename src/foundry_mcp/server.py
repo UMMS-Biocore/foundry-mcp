@@ -3963,6 +3963,102 @@ def skill_read(tree_uuid: str, path: str = "", skill_uuid: str = "", version: st
 
 
 @_tool()
+def skills_catalog(cursor: str = "", type: str = "", include_inactive: bool = False) -> str:
+    """
+    List the skill trees this account can read: the lab knowledge Foundry
+    Connect keeps as skills, by title, with whether each tree is on for you.
+    Start here when a task might be covered by lab knowledge. Read only.
+
+    Args:
+        cursor: Optional. The next_cursor of the page before.
+        type: Optional. Only trees holding skills of this type, such as skill.
+        include_inactive: Also list trees that are off for you.
+    """
+    try:
+        return json.dumps(_skills.skills_catalog(get_client(), cursor, type, include_inactive), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing the skill catalog: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skills_browse(tree_uuid: str, path: str = "", cursor: str = "", type: str = "") -> str:
+    """
+    List the folders and skills directly inside one folder of a skill tree,
+    40 at a time. An entry with a skill_uuid is a skill (read it with
+    skill_read); one with has_children holds more (browse its path). stale
+    true means the answer may be out of date. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        path: Optional. The folder to list, such as lab. Empty lists the top of the tree.
+        cursor: Optional. The next_cursor of the page before.
+        type: Optional. Only skills of this type.
+    """
+    try:
+        return json.dumps(_skills.skills_browse(get_client(), tree_uuid, path, cursor, type), indent=2)
+    except Exception as e:
+        logger.error(f"Error browsing a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_versions(tree_uuid: str, skill_uuid: str) -> str:
+    """
+    List every version of a skill, oldest first: its number, semver, path,
+    change summary, author, date, and whether it is the deletion. Works for a
+    deleted skill too. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid, from skills_browse, skill_read or skill_deleted_list.
+    """
+    try:
+        return json.dumps(_skills.skill_versions(get_client(), tree_uuid, skill_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill versions: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_diff(tree_uuid: str, skill_uuid: str, from_version: str, to_version: str) -> str:
+    """
+    A unified diff of a skill's own files between two versions (nested skills
+    are not part of it). A diff over 100000 characters, or over the server's
+    1 MiB, is cut and says truncated. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid.
+        from_version: The older version: a number (3 or #3), a semver or a commit.
+        to_version: The newer version, in the same forms.
+    """
+    try:
+        result = _skills.skill_diff(get_client(), tree_uuid, skill_uuid, from_version, to_version)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error diffing skill versions: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_deleted_list(tree_uuid: str) -> str:
+    """
+    List the skills deleted from a tree, newest deletion first, with each
+    one's last path and last version. Only editors of the tree can list them.
+    Read a deleted skill's last content with skill_read and its uuid. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+    """
+    try:
+        return json.dumps(_skills.skill_deleted_list(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing deleted skills: {e}")
+        return _skill_error(e)
+
+
+@_tool()
 def list_knowledge_claims(
     kb_uuid: str,
     feature_ns: str = "",

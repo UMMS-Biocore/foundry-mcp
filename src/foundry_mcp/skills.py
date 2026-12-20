@@ -253,3 +253,169 @@ def skill_read(client, tree_uuid: str, path: str = None, skill_uuid: str = None,
                 "next_steps": [f"Call skills_browse with path {path} to find the skills under it."],
             }
     return _read_file(client, tree_uuid, skill_uuid, file or "SKILL.md", version)
+
+
+_SKILL_TYPE = re.compile(r"[a-z0-9-]{1,64}")
+CURSOR_MAX = 512
+
+
+def _type(value):
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        return None
+    if not _SKILL_TYPE.fullmatch(text):
+        raise ValueError("type must be a skill type name: lower case letters, digits and '-', such as skill.")
+    return text
+
+
+def _cursor(value):
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        return None
+    if len(text) > CURSOR_MAX:
+        raise ValueError("cursor must be the next_cursor an earlier call answered.")
+    return text
+
+
+def _version_number(row: dict) -> int:
+    number = row.get("versionNumber")
+    return number if isinstance(number, int) else 0
+
+
+def skills_catalog(client, cursor=None, type=None, include_inactive=False) -> dict:
+    params = {"cursor": _cursor(cursor), "type": _type(type)}
+    if include_inactive is True:
+        params["includeInactive"] = "true"
+    response = _get(client, f"{SKILLS_ENDPOINT}/catalog", params)
+    trees = []
+    for e in response.get("entries") or []:
+        if not isinstance(e, dict):
+            continue
+        state = e.get("state") if isinstance(e.get("state"), dict) else {}
+        trees.append({
+            "uuid": e.get("uuid"),
+            "slug": e.get("slug"),
+            "title": e.get("title"),
+            "description": e.get("description"),
+            "tags": e.get("tags") or [],
+            "owner_kind": e.get("ownerKind"),
+            "owner_name": e.get("ownerName"),
+            "skill_count": e.get("skillCount"),
+            "on": bool(state.get("on")),
+            "off_reason": None if state.get("on") else state.get("reason"),
+        })
+    next_cursor = response.get("nextCursor") or None
+    summary = f"{len(trees)} skill tree(s) this account can read."
+    steps = []
+    if trees:
+        steps.append("Call skills_browse with a tree's uuid to see its top folders and skills.")
+    if next_cursor:
+        steps.append(f"More trees follow: call skills_catalog again with cursor {next_cursor}.")
+    return envelope(summary=summary, data={"trees": trees, "next_cursor": next_cursor}, next_steps=steps)
+
+
+def skills_browse(client, tree_uuid, path="", cursor=None, type=None) -> dict:
+    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    path = _skill_path(path, allow_root=True)
+    params = {"path": path or None, "cursor": _cursor(cursor), "type": _type(type)}
+    response = _get(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/browse", params)
+    children = []
+    for c in response.get("children") or []:
+        if not isinstance(c, dict):
+            continue
+        state = c.get("state") if isinstance(c.get("state"), dict) else {}
+        children.append({
+            "path": c.get("path"),
+            "name": c.get("name"),
+            "description": c.get("description"),
+            "type": c.get("type"),
+            "is_link": bool(c.get("isLink")),
+            "has_children": bool(c.get("hasChildren")),
+            "skill_uuid": c.get("skillUuid"),
+            "on": bool(state.get("on")),
+        })
+    next_cursor = response.get("nextCursor") or None
+    where = path if path else "the top of the tree"
+    summary = f"{len(children)} entr{'y' if len(children) == 1 else 'ies'} at {where}."
+    steps = []
+    if any(c["skill_uuid"] for c in children):
+        steps.append("Read a skill with skill_read, tree_uuid and the skill's path.")
+    if any(c["has_children"] for c in children):
+        steps.append("Open a folder with skills_browse and its path.")
+    if next_cursor:
+        steps.append(f"More entries follow: call skills_browse again with cursor {next_cursor}.")
+    data = {"tree": response.get("tree"), "path": path, "children": children, "next_cursor": next_cursor,
+            **_freshness(response)}
+    return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
+
+
+def skill_versions(client, tree_uuid, skill_uuid) -> dict:
+    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    skill_uuid = _uuid(skill_uuid, "skill_uuid")
+    response = _get(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/skills/{skill_uuid}/versions")
+    skill = response.get("skill") if isinstance(response.get("skill"), dict) else {}
+    rows = sorted((v for v in response.get("versions") or [] if isinstance(v, dict)), key=_version_number)
+    versions = [{
+        "version": v.get("versionNumber"),
+        "semver": v.get("semver"),
+        "path": v.get("path"),
+        "summary": v.get("changeSummary"),
+        "author": v["author"].get("name") if isinstance(v.get("author"), dict) else None,
+        "date": v.get("dateCreated"),
+        "deletion": bool(v.get("deletion")),
+    } for v in rows]
+    deleted = bool(skill.get("deleted"))
+    readable = [v["version"] for v in versions if not v["deletion"]]
+    summary = f"{len(versions)} version(s), oldest first."
+    if readable:
+        summary += f" The newest readable one is version {readable[-1]}."
+    if deleted:
+        summary += " The skill is deleted."
+    steps = []
+    if readable:
+        steps.append(f"Read one with skill_read, skill_uuid {skill_uuid} and version set to its number.")
+    if len(readable) > 1:
+        steps.append("Compare two with skill_diff.")
+    data = {"skill_uuid": skill.get("uuid", skill_uuid), "path": skill.get("path"), "deleted": deleted,
+            "versions": versions, **_freshness(response)}
+    return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
+
+
+def skill_diff(client, tree_uuid, skill_uuid, from_version, to_version) -> dict:
+    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    skill_uuid = _uuid(skill_uuid, "skill_uuid")
+    params = {"from": _version(from_version, "from_version"), "to": _version(to_version, "to_version")}
+    response = _get(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/skills/{skill_uuid}/diff", params)
+    diff, truncated = _cap(response.get("diff"), response.get("truncated"))
+    numbers = f"version {response.get('from')} to version {response.get('to')}"
+    if not diff and not truncated:
+        summary = f"There are no differences from {numbers}."
+    else:
+        summary = f"Unified diff of the skill's own files from {numbers}."
+    if truncated:
+        summary += " The diff is cut. Compare versions closer together to see the rest."
+    data = {"from": response.get("from"), "to": response.get("to"), "diff": diff or "", "truncated": truncated,
+            **_freshness(response)}
+    return envelope(summary=_with_freshness(summary, response), data=data)
+
+
+def skill_deleted_list(client, tree_uuid) -> dict:
+    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    try:
+        response = _get(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/deleted")
+    except SkillRefused as e:
+        if e.status in (403, 404):
+            raise SkillRefused(e.status, e.reason, e.details,
+                               "Only editors of the tree can list deleted skills, or the tree was not found.") from e
+        raise
+    rows = [{
+        "uuid": s.get("uuid"),
+        "last_path": s.get("lastPath"),
+        "deleted_at": s.get("dateDeleted"),
+        "last_version": s.get("lastVersionNumber"),
+    } for s in response.get("skills") or [] if isinstance(s, dict)]
+    summary = f"{len(rows)} deleted skill(s), newest deletion first."
+    steps = ["Call skill_versions with a deleted skill's uuid for its history, "
+             "or skill_read with its uuid for its last content."] if rows else []
+    return envelope(summary=_with_freshness(summary, response), data={"skills": rows, **_freshness(response)},
+                    next_steps=steps)

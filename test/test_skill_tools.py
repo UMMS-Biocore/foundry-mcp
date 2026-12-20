@@ -214,3 +214,138 @@ class TestSkillRead:
                       tree_uuid=TREE, path="lab/qc")
         assert "could not be reached" in out["error"]
         assert out["reason"] == "connection_failed"
+
+
+CATALOG = f"{BASE}/catalog"
+BROWSE = f"{BASE}/trees/{TREE}/browse"
+VERSIONS = f"{BASE}/trees/{TREE}/skills/{SKILL}/versions"
+DIFF = f"{BASE}/trees/{TREE}/skills/{SKILL}/diff"
+DELETED = f"{BASE}/trees/{TREE}/deleted"
+
+
+def _entry(uuid=TREE, title="Lab methods", on=True):
+    return {"uuid": uuid, "slug": "lab-methods", "title": title, "description": "How the lab works",
+            "tags": ["qc"], "ownerKind": "organization", "ownerName": "Core", "skillCount": 4, "state": _state(on)}
+
+
+def _child(path="lab/qc", skill_uuid=SKILL, has_children=False):
+    return {"path": path, "name": path.rsplit("/", 1)[-1], "description": "Quality control", "type": "skill",
+            "typeLabel": "Skill", "typeDescription": "A skill", "isLink": False, "hasChildren": has_children,
+            "skillUuid": skill_uuid, "state": _state()}
+
+
+def _version_row(n, deletion=False, semver=None):
+    return {"versionNumber": n, "semver": semver, "commit": f"{n:040d}", "path": "lab/qc",
+            "changeSummary": f"change {n}", "author": {"id": 7, "name": "A. Person"},
+            "dateCreated": f"2026-12-0{n}T10:00:00.000Z", "deletion": deletion}
+
+
+class TestSkillsCatalog:
+    def test_lists_trees_and_passes_include_inactive_only_when_true(self):
+        out, sent = _run(server.skills_catalog, {CATALOG: _ok({"entries": [_entry()], "nextCursor": None})})
+        assert sent == [(CATALOG, None)]
+        tree = out["data"]["trees"][0]
+        assert tree["uuid"] == TREE and tree["title"] == "Lab methods"
+        assert tree["skill_count"] == 4 and tree["on"] is True
+        assert out["data"]["next_cursor"] is None
+        _, sent = _run(server.skills_catalog, {CATALOG: _ok({"entries": [], "nextCursor": None})},
+                       include_inactive=True, type="protocol")
+        assert sent == [(CATALOG, {"includeInactive": "true", "type": "protocol"})]
+
+    def test_next_cursor_adds_a_next_step(self):
+        out, _ = _run(server.skills_catalog, {CATALOG: _ok({"entries": [_entry()], "nextCursor": "abc"})})
+        assert out["data"]["next_cursor"] == "abc"
+        assert any("cursor" in step and "abc" in step for step in out["next_steps"])
+
+    def test_bad_type_refused_before_any_call(self):
+        out, sent = _run(server.skills_catalog, {}, type="Not A Type")
+        assert "error" in out and sent == []
+
+
+class TestSkillsBrowse:
+    def test_passes_path_cursor_type_and_keeps_child_fields(self):
+        body = {"tree": {"uuid": TREE, "title": "Lab methods"}, "path": "lab",
+                "children": [_child(), _child("lab/align", None, True)], "nextCursor": "n2", "stale": False}
+        out, sent = _run(server.skills_browse, {BROWSE: _ok(body)}, tree_uuid=TREE, path="lab", cursor="n1",
+                         type="skill")
+        assert sent == [(BROWSE, {"path": "lab", "cursor": "n1", "type": "skill"})]
+        child = out["data"]["children"][0]
+        assert child == {"path": "lab/qc", "name": "qc", "description": "Quality control", "type": "skill",
+                         "is_link": False, "has_children": False, "skill_uuid": SKILL, "on": True}
+        assert out["data"]["children"][1]["skill_uuid"] is None
+        assert out["data"]["next_cursor"] == "n2"
+        assert out["data"]["stale"] is False
+
+    def test_root_sends_no_path(self):
+        body = {"tree": {"uuid": TREE, "title": "Lab methods"}, "path": "", "children": [], "nextCursor": None,
+                "stale": True}
+        out, sent = _run(server.skills_browse, {BROWSE: _ok(body)}, tree_uuid=TREE)
+        assert sent == [(BROWSE, None)]
+        assert out["data"]["stale"] is True
+        assert STALE_WORDS in out["summary"]
+
+
+class TestSkillVersions:
+    def test_oldest_first_and_names_the_newest_readable_version(self):
+        body = {"skill": {"uuid": SKILL, "path": None, "deleted": True},
+                "versions": [_version_row(3, deletion=True), _version_row(1, semver="1.0.0"), _version_row(2)],
+                "stale": False}
+        out, sent = _run(server.skill_versions, {VERSIONS: _ok(body)}, tree_uuid=TREE, skill_uuid=SKILL)
+        assert sent == [(VERSIONS, None)]
+        rows = out["data"]["versions"]
+        assert [r["version"] for r in rows] == [1, 2, 3]
+        assert rows[0] == {"version": 1, "semver": "1.0.0", "path": "lab/qc", "summary": "change 1",
+                           "author": "A. Person", "date": "2026-12-01T10:00:00.000Z", "deletion": False}
+        assert rows[2]["deletion"] is True
+        assert out["data"]["deleted"] is True
+        assert "version 2" in out["summary"]
+        assert "deleted" in out["summary"]
+
+
+class TestSkillDiff:
+    def test_passes_from_and_to_unchanged(self):
+        body = {"from": 1, "to": 3, "diff": "--- a/SKILL.md\n+++ b/SKILL.md\n@@ -1 +1 @@\n-a\n+b\n",
+                "truncated": False, "stale": False}
+        out, sent = _run(server.skill_diff, {DIFF: _ok(body)}, tree_uuid=TREE, skill_uuid=SKILL,
+                         from_version="#1", to_version="1.2.0")
+        assert sent == [(DIFF, {"from": "#1", "to": "1.2.0"})]
+        assert out["data"]["diff"].startswith("--- a/SKILL.md")
+        assert out["data"]["from"] == 1 and out["data"]["to"] == 3
+        assert out["data"]["truncated"] is False
+
+    def test_empty_diff_says_no_differences(self):
+        body = {"from": 2, "to": 2, "diff": "", "truncated": False, "stale": False}
+        out, _ = _run(server.skill_diff, {DIFF: _ok(body)}, tree_uuid=TREE, skill_uuid=SKILL,
+                      from_version="2", to_version="2")
+        assert "no differences" in out["summary"]
+
+    @pytest.mark.parametrize("diff,backend_cut", [("x" * 100_001, False), ("short", True)])
+    def test_cut_diff_says_so(self, diff, backend_cut):
+        body = {"from": 1, "to": 2, "diff": diff, "truncated": backend_cut, "stale": False}
+        out, _ = _run(server.skill_diff, {DIFF: _ok(body)}, tree_uuid=TREE, skill_uuid=SKILL,
+                      from_version="1", to_version="2")
+        assert out["data"]["truncated"] is True
+        assert len(out["data"]["diff"]) <= skills.SKILL_TEXT_MAX
+        assert "cut" in out["summary"]
+
+    def test_missing_version_refused_before_any_call(self):
+        out, sent = _run(server.skill_diff, {}, tree_uuid=TREE, skill_uuid=SKILL, from_version="", to_version="2")
+        assert "error" in out and sent == []
+
+
+class TestSkillDeletedList:
+    @pytest.mark.parametrize("status", [403, 404])
+    def test_not_an_editor(self, status):
+        out, _ = _run(server.skill_deleted_list, {DELETED: Answer(status, {"message": "nope"}, False)},
+                      tree_uuid=TREE)
+        assert "only editors of the tree can list deleted skills" in out["error"].lower()
+        assert out["status"] == status
+
+    def test_lists_rows_with_a_next_step(self):
+        body = {"skills": [{"uuid": SKILL, "lastPath": "lab/qc", "dateDeleted": "2026-12-10T00:00:00.000Z",
+                            "lastVersionNumber": 3}], "stale": False}
+        out, sent = _run(server.skill_deleted_list, {DELETED: _ok(body)}, tree_uuid=TREE)
+        assert sent == [(DELETED, None)]
+        assert out["data"]["skills"] == [{"uuid": SKILL, "last_path": "lab/qc",
+                                          "deleted_at": "2026-12-10T00:00:00.000Z", "last_version": 3}]
+        assert any("skill_versions" in step for step in out["next_steps"])
