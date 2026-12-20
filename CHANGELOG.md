@@ -3,6 +3,27 @@
 ## [Unreleased]
 
 ### Added
+- **`skills_catalog`**: lists the skill trees the account can read, the lab
+  knowledge Foundry Connect keeps as skills, and whether each is on for the
+  caller. Pages with `cursor`; `include_inactive` also lists trees that are off.
+- **`skills_browse`**: lists the folders and skills directly inside one folder
+  of a tree, 40 at a time. An entry with a `skill_uuid` is a skill.
+- **`skill_read`**: reads a skill by `path` or `skill_uuid`. A path alone
+  answers the current SKILL.md body and file list; with `version` or `file`
+  it reads one file at that version. A deleted skill read with no version
+  answers its last content and says it is deleted. A binary file is named as
+  binary, and text over 100000 characters is cut and says `truncated`.
+- **`skill_versions`**: a skill's history, oldest first, with each version's
+  semver, path, change summary, author, date and whether it is the deletion.
+- **`skill_diff`**: a unified diff of a skill's own files between two
+  versions, cut and marked `truncated` when it is too long.
+- **`skill_deleted_list`**: the skills deleted from a tree, for editors of
+  the tree, each with its last path and last version.
+- The server now sends `instructions` to every client: read `skills_catalog`
+  first when a task might be covered by lab knowledge. `get_started` gains a
+  `skills` topic with the tool chain. Every skill tool only reads, keeps a
+  refusal's `reason` and `details`, and passes on `stale` when the tree
+  could not be brought up to date.
 - **`save_knowledge_note`**: saves a note in a knowledge base. Without a slug
   it creates the note; with a slug and `base_version` (the version the
   caller read) it saves the next version, and older versions are kept. When

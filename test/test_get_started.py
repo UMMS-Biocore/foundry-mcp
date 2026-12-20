@@ -75,7 +75,7 @@ class TestGetStarted:
 
     def test_an_unknown_topic_falls_back_to_everything(self):
         parsed = _recipes(topic="quantum teleportation")
-        assert len(parsed["data"]["recipes"]) == 6
+        assert len(parsed["data"]["recipes"]) == 7
         assert "all" in parsed["summary"].lower()
 
     def test_the_knowledge_topic_names_the_knowledge_base_tools(self):

@@ -143,6 +143,12 @@ Find, prepare, check, launch, follow and stop pipeline runs.
 | `read_knowledge_source` | Read one source file of a knowledge base                      |
 | `list_knowledge_claims` | The claims recorded in a knowledge base, with quote and citation |
 | `save_knowledge_note` | Save a new note in a knowledge base, or the next version of one |
+| `skills_catalog`      | The skill trees you can read, and whether each is on for you  |
+| `skills_browse`       | The folders and skills inside one folder of a skill tree      |
+| `skill_read`          | A skill's SKILL.md and file list, or one of its files at any version |
+| `skill_versions`      | Every version of a skill, oldest first                        |
+| `skill_diff`          | A unified diff of a skill's files between two versions        |
+| `skill_deleted_list`  | The skills deleted from a tree (editors of the tree only)     |
 | `create_project`      | Create a private project                                       |
 | `list_pipelines`      | Search every pipeline you can read                             |
 | `create_run`          | Create a new run of a pipeline; returns its form, your run environments and a proposed execution directory |

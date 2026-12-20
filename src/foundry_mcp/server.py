@@ -59,6 +59,7 @@ from . import hpc_apps as _hpc_apps
 from . import compute as _compute
 from . import knowledge as _knowledge
 from . import knowledge_notes as _knowledge_notes
+from . import skills as _skills
 
 
 # Get logger for this module
@@ -280,6 +281,13 @@ class CredentialsMiddleware:
         })
 
 
+# What every client is told about this server when it connects.
+SERVER_INSTRUCTIONS = (
+    "Foundry Connect keeps lab knowledge as skills. When a task might be covered by it, read "
+    "skills_catalog first, then walk a tree with skills_browse and read what fits with skill_read."
+)
+
+
 def create_mcp_server(stateless: bool = False) -> FastMCP:
     """
     Create and configure the FastMCP server.
@@ -296,6 +304,7 @@ def create_mcp_server(stateless: bool = False) -> FastMCP:
     # See: https://github.com/modelcontextprotocol/python-sdk/issues/1798
     return FastMCP(
         "foundry-mcp",
+        instructions=SERVER_INSTRUCTIONS,
         stateless_http=stateless,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=False,
@@ -3916,6 +3925,147 @@ def save_knowledge_note(
         return _knowledge_error(e)
 
 
+def _skill_error(e: Exception) -> str:
+    """A skill tool's error. A refusal keeps the server's status, reason and
+    details, and says what to call next."""
+    if isinstance(e, _skills.SkillRefused):
+        result = {"error": e.message, "status": e.status, "reason": e.reason, "details": e.details}
+        steps = e.next_steps()
+        if steps:
+            result["next_steps"] = steps
+        return json.dumps(result)
+    if isinstance(e, ValueError):
+        return json.dumps({"error": str(e)})
+    return json.dumps(_server_refusal(e) or {"error": str(e), "hint": _skills.NOT_FOUND_SENTENCE})
+
+
+@_tool()
+def skill_read(tree_uuid: str, path: str = "", skill_uuid: str = "", version: str = "", file: str = "") -> str:
+    """
+    Read a skill, the lab knowledge Foundry Connect keeps as a SKILL.md with
+    supporting files, now or at an earlier version. Read only.
+
+    Pass tree_uuid and exactly one of path or skill_uuid. A path alone reads
+    the skill as it is now: its SKILL.md body and its file list. With version
+    or file, or with skill_uuid, it reads one file (SKILL.md unless file names
+    another) at that version, the newest one by default. A deleted skill read
+    with no version answers its last content and says it is deleted.
+
+    A binary file is named as binary and not shown. Text over 100000
+    characters is cut and says truncated. stale true means the tree could not
+    be brought up to date just now, so the answer may be out of date.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        path: The skill's path in the tree, such as lab/qc, from skills_browse.
+        skill_uuid: The skill uuid instead of path.
+        version: Optional. A version number (3 or #3), a semver or a commit, from skill_versions.
+        file: Optional. A file of the skill, such as reference/a.md. Defaults to SKILL.md.
+    """
+    try:
+        result = _skills.skill_read(get_client(), tree_uuid, path, skill_uuid, version, file)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error reading a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skills_catalog(cursor: str = "", type: str = "", include_inactive: bool = False) -> str:
+    """
+    List the skill trees this account can read: the lab knowledge Foundry
+    Connect keeps as skills, by title, with whether each tree is on for you.
+    Start here when a task might be covered by lab knowledge. Read only.
+
+    Args:
+        cursor: Optional. The next_cursor of the page before.
+        type: Optional. Only trees holding skills of this type, such as skill.
+        include_inactive: Also list trees that are off for you.
+    """
+    try:
+        return json.dumps(_skills.skills_catalog(get_client(), cursor, type, include_inactive), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing the skill catalog: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skills_browse(tree_uuid: str, path: str = "", cursor: str = "", type: str = "") -> str:
+    """
+    List the folders and skills directly inside one folder of a skill tree,
+    40 at a time. An entry with a skill_uuid is a skill (read it with
+    skill_read); one with has_children holds more (browse its path). stale
+    true means the answer may be out of date. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        path: Optional. The folder to list, such as lab. Empty lists the top of the tree.
+        cursor: Optional. The next_cursor of the page before.
+        type: Optional. Only skills of this type.
+    """
+    try:
+        return json.dumps(_skills.skills_browse(get_client(), tree_uuid, path, cursor, type), indent=2)
+    except Exception as e:
+        logger.error(f"Error browsing a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_versions(tree_uuid: str, skill_uuid: str) -> str:
+    """
+    List every version of a skill, oldest first: its number, semver, path,
+    change summary, author, date, and whether it is the deletion. Works for a
+    deleted skill too. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid, from skills_browse, skill_read or skill_deleted_list.
+    """
+    try:
+        return json.dumps(_skills.skill_versions(get_client(), tree_uuid, skill_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill versions: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_diff(tree_uuid: str, skill_uuid: str, from_version: str, to_version: str) -> str:
+    """
+    A unified diff of a skill's own files between two versions (nested skills
+    are not part of it). A diff over 100000 characters, or over the server's
+    1 MiB, is cut and says truncated. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid.
+        from_version: The older version: a number (3 or #3), a semver or a commit.
+        to_version: The newer version, in the same forms.
+    """
+    try:
+        result = _skills.skill_diff(get_client(), tree_uuid, skill_uuid, from_version, to_version)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error diffing skill versions: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_deleted_list(tree_uuid: str) -> str:
+    """
+    List the skills deleted from a tree, newest deletion first, with each
+    one's last path and last version. Only editors of the tree can list them.
+    Read a deleted skill's last content with skill_read and its uuid. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+    """
+    try:
+        return json.dumps(_skills.skill_deleted_list(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing deleted skills: {e}")
+        return _skill_error(e)
+
+
 @_tool()
 def list_knowledge_claims(
     kb_uuid: str,
@@ -7124,9 +7274,36 @@ _RECIPES = [
             "instructions.",
         ],
     },
+    {
+        "id": "use_skills",
+        "name": "Use the lab's skills",
+        "when": "A task might be covered by lab knowledge: how this lab does "
+                "something, its protocols, its conventions, or a method it "
+                "wrote down. Also when the user asks what a skill said before "
+                "or how it changed.",
+        "steps": [
+            "skills_catalog(): the skill trees you can read and whether each "
+            "is on for you.",
+            "skills_browse(tree_uuid='<uuid>', path='') for the top of a tree; "
+            "browse a folder's path to go deeper. An entry with a skill_uuid "
+            "is a skill.",
+            "skill_read(tree_uuid='<uuid>', path='<skill path>') for its "
+            "SKILL.md and file list; add file='<file>' to read another of its "
+            "files.",
+            "skill_versions(tree_uuid='<uuid>', skill_uuid='<uuid>') for its "
+            "history; skill_read with version='<n>' reads an older version.",
+            "skill_diff(tree_uuid='<uuid>', skill_uuid='<uuid>', "
+            "from_version='<n>', to_version='<m>') shows what changed.",
+            "skill_deleted_list(tree_uuid='<uuid>') lists deleted skills, for "
+            "editors of the tree.",
+            "When an answer says stale, say that it may be out of date.",
+        ],
+    },
 ]
 
 _RECIPE_TOPICS = {
+    # Before the knowledge base topic: "lab knowledge" also contains "knowledge".
+    "use_skills": ("skill", "lab knowledge"),
     "answer_from_a_knowledge_base": ("knowledge", "study", "studies", "claim",
                                      "paper", "cite", "citation"),
     "open_a_notebook": ("notebook", "marimo", "jupyter", "shiny", "biomni"),
@@ -7168,12 +7345,12 @@ def get_started(topic: str = "") -> str:
     pipeline. It returns the tool chain for the journeys people arrive with:
     starting an analysis from a goal, working out why a run failed, finding
     results, answering a question about a project or a study from its
-    knowledge bases, and running a chain of workspace steps without keeping a
-    session open.
+    knowledge bases, using the lab's skills, and running a chain of workspace
+    steps without keeping a session open.
 
     Args:
         topic: Optional. Narrow to one journey, e.g. "start", "failed",
-            "results", "knowledge", "chain", "notebooks". An unrecognised topic
+            "results", "knowledge", "skills", "chain", "notebooks". An unrecognised topic
             returns all of them.
     """
     try:
