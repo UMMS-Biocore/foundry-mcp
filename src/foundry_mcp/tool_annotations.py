@@ -116,6 +116,7 @@ _GROUPS = {
     # Creates new records in Foundry Connect. Nothing existing is changed.
     "WRITES": (
         "save_knowledge_note",
+        "skill_create",
         "create_vmeta_dataset",
         "create_run",
         "duplicate_run",
@@ -172,6 +173,7 @@ _GROUPS = {
         "connect_pipeline_repository",
         "deprecate_process_revision",
         "update_pipeline",
+        "skill_update",
     ),
     # Acts on a cluster, a cloud machine or a running app in a way that may
     # overwrite earlier outputs, change files or stop work: launching a run,
