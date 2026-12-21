@@ -98,6 +98,15 @@ class TestSkillCreate:
         out, sent = _create(_wrote(), files=[{"path": "reference/a.md", "content": "a"}])
         assert "SKILL.md" in out["error"] and sent == []
 
+    def test_a_file_with_an_unknown_key_sends_nothing(self):
+        """Dropping `encoding` would store the base64 letters as the file's text."""
+        out, sent = _create(_wrote(), files=[MD, {"path": "a.png", "content": "iVBO", "encoding": "base64"}])
+        assert "encoding" in out["error"] and sent == []
+
+    def test_a_taken_path_may_hold_files_of_the_skill_above(self):
+        out, _ = _create(_refused(409, "path_occupied", {"path": "lab/qc"}))
+        assert "skill_read" in out["next_steps"][0] and "skill above" in out["next_steps"][0]
+
     @pytest.mark.parametrize("files", [[], ["SKILL.md"], [{"path": "SKILL.md"}], [{"path": "../x", "content": "a"}]])
     def test_malformed_files_send_nothing(self, files):
         out, sent = _create(_wrote(), files=files)
@@ -142,6 +151,44 @@ class TestLostAnswers:
     def test_an_answer_that_says_nothing_keeps_the_change_id(self, answer):
         out, _ = _create(answer, change_id=CHANGE)
         self._says_retry(out, CHANGE)
+
+    @pytest.mark.parametrize("status,reason", [(503, "storage_unavailable"), (409, "repository_path_occupied"),
+                                               (403, None), (404, None)])
+    def test_a_refusal_after_a_lost_try_does_not_hide_the_change(self, status, reason):
+        """These are raised before the server looks the change id up."""
+        lost = Answer(status, {"message": "Refused.", "reason": reason}, True)
+        out, sent = _revert(lost, version="#1")
+        assert out["change_id"] == sent[0][3]["changeId"]
+        assert "may have been made" in out["next_steps"][0] and "skill_versions" in out["next_steps"][0]
+        assert out["change_id"] in out["next_steps"][0]
+
+    @pytest.mark.parametrize("status,reason", [(503, "storage_unavailable"), (403, None)])
+    def test_the_same_refusal_of_a_retry_does_not_hide_it_either(self, status, reason):
+        out, _ = _revert(_refused(status, reason), version="#1", change_id=CHANGE)
+        assert "may have been made" in out["next_steps"][0] and CHANGE in out["next_steps"][0]
+
+    @pytest.mark.parametrize("status,reason", [(503, "storage_unavailable"), (403, None)])
+    def test_a_first_try_that_is_refused_is_only_refused(self, status, reason):
+        out, _ = _revert(_refused(status, reason), version="#1")
+        assert "next_steps" not in out
+
+    def test_a_refusal_made_after_the_lookup_is_final(self):
+        lost = Answer(409, {"message": "Refused.", "reason": "conflict", "details": {"currentHead": NEW}}, True)
+        out, _ = _update(lost)
+        assert "no change_id" in out["next_steps"][0]
+
+    @pytest.mark.parametrize("failure", [RequestFailed("connection_failed", "Could not be reached.", True),
+                                         Answer(503, None, True)])
+    def test_a_retry_that_fails_on_a_read_keeps_the_change_id(self, failure):
+        for out, sent in (_update(_wrote(), {("GET", FILE, "SKILL.md"): failure}, change_id=CHANGE),
+                          _delete(_wrote(), versions=failure, change_id=CHANGE),
+                          _delete(_wrote(), children=failure, change_id=CHANGE)):
+            self._says_retry(out, CHANGE)
+            assert _writes(sent) == []
+
+    def test_a_first_try_that_fails_on_a_read_changed_nothing(self):
+        out, _ = _delete(_wrote(), versions=Answer(503, None, True))
+        assert "change_id" not in out and "next_steps" not in out
 
     def test_a_retry_sends_the_id_it_was_given(self):
         _, sent = _create(_wrote(), change_id=CHANGE)
@@ -200,6 +247,34 @@ class TestSkillUpdate:
         assert CHILD in json.dumps(out) and "deep/notes/a.md" in out["error"]
         assert _writes(sent) == []
 
+    @pytest.mark.parametrize("files", [[], [MD]])
+    def test_a_file_of_a_nested_skill_is_not_removed(self, files):
+        node = Answer(200, {"node": {"path": "lab/qc/deep", "skillUuid": CHILD}}, False)
+        out, sent = _update(_wrote(), {("GET", NODE, "lab/qc/deep"): node}, files=files,
+                            remove=["deep/reference/a.md"])
+        assert CHILD in json.dumps(out) and "deep/reference/a.md" in out["error"]
+        assert _writes(sent) == []
+
+    def test_the_retry_of_a_removal_that_landed_is_sent(self):
+        _, sent = _update(_wrote(), {("GET", FILE, "SKILL.md"): _file(files=("SKILL.md",)),
+                                     ("GET", NODE): Answer(404, None, False)},
+                          files=[], remove=["reference/a.md"], change_id=CHANGE)
+        assert _writes(sent)[0][3]["remove"] == ["reference/a.md"]
+
+    def test_the_new_commit_is_offered_for_text_stored_as_sent(self):
+        out, _ = _update(_wrote())
+        assert f"base_commit {NEW}" in out["next_steps"][1]
+
+    def test_a_version_written_for_the_caller_must_be_read_first(self):
+        """The caller's SKILL.md still holds the old version, so the new commit would let it undo this one."""
+        out, _ = _update(_wrote(), semver="1.0.1")
+        assert NEW not in " ".join(out["next_steps"])
+        assert "skill_read" in out["next_steps"][1] and "base_commit" in out["next_steps"][1]
+
+    def test_the_retry_on_a_skill_deleted_since_is_sent(self):
+        _, sent = _update(_wrote(), {("GET", FILE, "SKILL.md"): _file(deleted=True)}, change_id=CHANGE)
+        assert len(_writes(sent)) == 1
+
     def test_a_deleted_skill_points_at_revert(self):
         out, sent = _update(_wrote(), {("GET", FILE, "SKILL.md"): _file(deleted=True)})
         assert "deleted" in out["error"] and "skill_revert" in out["next_steps"][0]
@@ -212,7 +287,7 @@ class TestSkillUpdate:
 
     def test_a_used_change_id_is_dropped(self):
         out, _ = _update(_refused(409, "change_id_reused"), change_id=CHANGE)
-        assert "no change_id" in out["next_steps"][0]
+        assert "no change_id" in out["next_steps"][0] and "skill_versions" in out["next_steps"][0]
 
     def test_a_public_version_names_the_highest(self):
         out, _ = _update(_refused(422, "public_version_not_raised", {"highest": "1.2.0"}))
@@ -263,6 +338,22 @@ class TestSkillMove:
         assert len(out["data"]["skills"]) == 3
         assert all(path in out["summary"] for _, path, _ in BRANCH)
 
+    def test_a_taken_path_asks_for_another(self):
+        out, _ = _run(server.skill_move, {("POST", MOVE): _refused(409, "path_occupied", {"path": "methods/qc"})},
+                      tree_uuid=TREE, skill_uuid=SKILL, to_path="methods/qc")
+        assert "another to_path" in out["next_steps"][0]
+
+    def test_conflict_says_read_again(self):
+        conflict = _refused(409, "conflict", {"currentHead": NEW})
+        for name, (out, _) in {
+            "skill_move": _run(server.skill_move, {("POST", MOVE): conflict}, tree_uuid=TREE, skill_uuid=SKILL,
+                               to_path="methods/qc", base_commit=HEAD),
+            "skill_delete": _delete(conflict, base_commit=HEAD),
+            "skill_revert": _revert(conflict, version="#1", base_commit=HEAD),
+        }.items():
+            step = out["next_steps"][0]
+            assert "skill_read" in step and f"call {name} with the new base_commit and no change_id" in step
+
     def test_a_move_that_renames_says_the_last_part_stays(self):
         issues = [{"code": "name_folder_mismatch", "message": 'name must equal the folder name "new".',
                    "path": "lab/new/SKILL.md"}]
@@ -292,6 +383,18 @@ class TestSkillDelete:
     def test_a_long_branch_says_there_are_more(self):
         out, _ = _delete(_wrote(), children=_children("lab/qc/deep", more="n2"))
         assert "more" in out["error"]
+
+    def test_delete_sends_the_base_commit(self):
+        _, sent = _delete(_wrote(), base_commit=HEAD)
+        assert _writes(sent)[0][2]["baseCommit"] == HEAD
+
+    def test_an_out_of_date_browse_does_not_prove_there_is_nothing_below(self):
+        stale = _children()
+        stale.body["stale"] = True
+        out, sent = _delete(_wrote(), children=stale)
+        assert "out of date" in out["error"] and _writes(sent) == []
+        _, sent = _delete(_wrote(), children=stale, include_nested=True)
+        assert len(_writes(sent)) == 1
 
     def test_already_deleted_points_at_revert(self):
         out, sent = _delete(_wrote(), versions=_versions(deleted=True))
@@ -329,3 +432,14 @@ class TestSkillRevert:
     def test_restore_onto_a_taken_path(self):
         out, _ = _revert(_refused(409, "path_occupied", {"path": "lab/qc"}))
         assert "path" in out["next_steps"][0] and "same folder name" in out["next_steps"][0]
+
+    def test_revert_onto_a_nested_skill_names_it(self):
+        """A live skill cannot take a path, so the step must not only offer one."""
+        out, _ = _revert(_refused(409, "path_occupied", {"path": "lab/qc/deep"}), version="#1")
+        step = out["next_steps"][0]
+        assert "lab/qc/deep" in step and "another version" in step
+
+    def test_a_reverted_text_must_be_read_before_a_change(self):
+        out, _ = _revert(_wrote(semver="1.0.4"), version="#3")
+        assert NEW not in " ".join(out["next_steps"])
+        assert "skill_read" in out["next_steps"][0] and "base_commit" in out["next_steps"][0]

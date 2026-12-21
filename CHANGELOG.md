@@ -7,7 +7,8 @@
   as one new version. An update needs the `base_commit` that `skill_read` now
   answers, and is refused with `conflict` when someone changed the skill
   since. It replaces no file the caller cannot have read in full (over 100000
-  characters, not text, or part of a nested skill). `semver` raises the
+  characters, or not text), and neither replaces nor removes a file of a
+  nested skill. `semver` raises the
   skill's version without editing the header by hand.
 - **`skill_move`**, **`skill_delete`** and **`skill_revert`**: move a skill with
   the skills nested under it, delete one, and go back to an earlier version or
