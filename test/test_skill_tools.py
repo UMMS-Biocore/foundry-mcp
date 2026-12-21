@@ -374,6 +374,7 @@ class TestSkillDeletedList:
         assert sent == [(DELETED, None)]
         assert out["data"]["skills"] == [{"uuid": SKILL, "last_path": "lab/qc",
                                           "deleted_at": "2026-12-10T00:00:00.000Z", "last_version": 3}]
+        assert any("skill_revert" in step for step in out["next_steps"])
         assert any("skill_versions" in step for step in out["next_steps"])
 
 

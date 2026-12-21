@@ -149,6 +149,11 @@ Find, prepare, check, launch, follow and stop pipeline runs.
 | `skill_versions`      | Every version of a skill, oldest first                        |
 | `skill_diff`          | A unified diff of a skill's files between two versions        |
 | `skill_deleted_list`  | The skills deleted from a tree (editors of the tree only)     |
+| `skill_create`        | Create a skill in a tree you may change                       |
+| `skill_update`        | Write or remove a skill's files as one new version, refused if someone changed it since you read it |
+| `skill_move`          | Move a skill to another folder with the skills nested under it |
+| `skill_delete`        | Delete a skill; a branch needs `include_nested=true`          |
+| `skill_revert`        | Put a skill back to an earlier version, or restore a deleted one |
 | `create_project`      | Create a private project                                       |
 | `list_pipelines`      | Search every pipeline you can read                             |
 | `create_run`          | Create a new run of a pipeline; returns its form, your run environments and a proposed execution directory |

@@ -217,3 +217,115 @@ class TestSkillUpdate:
     def test_a_public_version_names_the_highest(self):
         out, _ = _update(_refused(422, "public_version_not_raised", {"highest": "1.2.0"}))
         assert "1.2.0" in out["next_steps"][0] and "semver" in out["next_steps"][0]
+
+
+MOVE = f"{ONE}/move"
+REVERT = f"{ONE}/revert"
+VERSIONS = f"{ONE}/versions"
+BROWSE = f"{BASE}/trees/{TREE}/browse"
+BRANCH = ((SKILL, "lab/qc", 5), (CHILD, "lab/qc/deep", 2), ("2" + CHILD[1:], "lab/qc/wide", 2))
+
+
+def _versions(deleted=False):
+    rows = [{"versionNumber": 1, "path": "lab/qc", "deletion": False}]
+    if deleted:
+        rows.append({"versionNumber": 2, "path": "lab/qc", "deletion": True})
+    return Answer(200, {"skill": {"uuid": SKILL, "path": None if deleted else "lab/qc", "deleted": deleted},
+                        "versions": rows, "stale": False}, False)
+
+
+def _children(*paths, more=None):
+    return Answer(200, {"tree": {"uuid": TREE, "title": "Lab"}, "path": "lab/qc", "nextCursor": more, "stale": False,
+                        "children": [{"path": p, "skillUuid": CHILD, "hasChildren": False} for p in paths]}, False)
+
+
+def _delete(answer, versions=None, children=None, **kwargs):
+    return _run(server.skill_delete, {("GET", VERSIONS): versions or _versions(),
+                                      ("GET", BROWSE): children or _children(), ("DELETE", ONE): answer},
+                tree_uuid=TREE, skill_uuid=SKILL, **kwargs)
+
+
+def _revert(answer, **kwargs):
+    return _run(server.skill_revert, {("POST", REVERT): answer}, tree_uuid=TREE, skill_uuid=SKILL, **kwargs)
+
+
+class TestSkillMove:
+    def test_move_sends_the_new_path(self):
+        out, sent = _run(server.skill_move, {("POST", MOVE): _wrote((SKILL, "methods/qc", 5))}, tree_uuid=TREE,
+                         skill_uuid=SKILL, to_path="methods/qc", base_commit=HEAD)
+        [(_, _, _, body)] = sent
+        assert body == {"changeId": body["changeId"], "to": "methods/qc", "baseCommit": HEAD}
+        assert "methods/qc" in out["summary"]
+
+    def test_move_reports_every_skill_moved(self):
+        out, _ = _run(server.skill_move, {("POST", MOVE): _wrote(*BRANCH)}, tree_uuid=TREE, skill_uuid=SKILL,
+                      to_path="lab/qc")
+        assert len(out["data"]["skills"]) == 3
+        assert all(path in out["summary"] for _, path, _ in BRANCH)
+
+    def test_a_move_that_renames_says_the_last_part_stays(self):
+        issues = [{"code": "name_folder_mismatch", "message": 'name must equal the folder name "new".',
+                   "path": "lab/new/SKILL.md"}]
+        out, _ = _run(server.skill_move, {("POST", MOVE): _refused(422, "invalid_skill", {"issues": issues})},
+                      tree_uuid=TREE, skill_uuid=SKILL, to_path="lab/new")
+        assert "last part" in out["next_steps"][0]
+
+
+class TestSkillDelete:
+    def test_delete_sends_the_change_id_as_a_query(self):
+        out, sent = _delete(_wrote((SKILL, "lab/qc", 5)))
+        [(method, _, params, body)] = _writes(sent)
+        assert method == "DELETE" and body is None
+        assert params == {"changeId": out["data"]["change_id"]}
+        assert any("skill_revert" in step for step in out["next_steps"])
+
+    def test_delete_refuses_a_branch_unless_told(self):
+        children = _children("lab/qc/deep", "lab/qc/wide")
+        out, sent = _delete(_wrote(*BRANCH), children=children)
+        assert "lab/qc/deep" in out["error"] and "lab/qc/wide" in out["error"]
+        assert "include_nested=true" in out["next_steps"][0]
+        assert _writes(sent) == []
+        out, sent = _delete(_wrote(*BRANCH), children=children, include_nested=True)
+        assert len(_writes(sent)) == 1
+        assert all(path in out["summary"] for _, path, _ in BRANCH)
+
+    def test_a_long_branch_says_there_are_more(self):
+        out, _ = _delete(_wrote(), children=_children("lab/qc/deep", more="n2"))
+        assert "more" in out["error"]
+
+    def test_already_deleted_points_at_revert(self):
+        out, sent = _delete(_wrote(), versions=_versions(deleted=True))
+        assert "already deleted" in out["summary"] and "skill_revert" in out["next_steps"][0]
+        assert _writes(sent) == []
+
+    def test_the_retry_of_a_delete_that_landed_gets_its_result(self):
+        out, sent = _delete(_wrote((SKILL, "lab/qc", 2)), versions=_versions(deleted=True), change_id=CHANGE)
+        assert _writes(sent)[0][2] == {"changeId": CHANGE}
+        assert out["data"]["commit"] == NEW
+
+    def test_a_retry_with_an_unknown_id_says_already_deleted(self):
+        out, _ = _delete(Answer(404, {"message": "The skill does not exist."}, False),
+                         versions=_versions(deleted=True), change_id=CHANGE)
+        assert "already deleted" in out["summary"]
+
+
+class TestSkillRevert:
+    def test_revert_sends_the_version_in_the_body(self):
+        out, sent = _revert(_wrote(semver="1.0.4"), version="#3", semver="1.0.4", base_commit=HEAD)
+        [(_, _, params, body)] = sent
+        assert params is None
+        assert body == {"changeId": body["changeId"], "version": "#3", "semver": "1.0.4", "baseCommit": HEAD}
+        assert "#3" in out["summary"] and out["data"]["semver"] == "1.0.4"
+
+    def test_restore_needs_no_version(self):
+        out, sent = _revert(_wrote((SKILL, "lab/qc", 4), semver=None))
+        assert list(sent[0][3]) == ["changeId"]
+        assert "lab/qc" in out["summary"]
+
+    def test_restore_with_the_parent_gone(self):
+        out, _ = _revert(_refused(409, "parent_missing", {"path": "lab"}))
+        assert "skill at lab first" in out["next_steps"][0] and "skill_deleted_list" in out["next_steps"][0]
+
+    def test_restore_onto_a_taken_path(self):
+        out, _ = _revert(_refused(409, "path_occupied", {"path": "lab/qc"}))
+        assert "path" in out["next_steps"][0] and "same folder name" in out["next_steps"][0]

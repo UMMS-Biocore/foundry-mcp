@@ -174,6 +174,9 @@ _GROUPS = {
         "deprecate_process_revision",
         "update_pipeline",
         "skill_update",
+        "skill_move",
+        "skill_delete",
+        "skill_revert",
     ),
     # Acts on a cluster, a cloud machine or a running app in a way that may
     # overwrite earlier outputs, change files or stop work: launching a run,

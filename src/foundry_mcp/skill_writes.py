@@ -25,6 +25,7 @@ from .skills import (
     _SKILL_PATH,
     _skill_path,
     _uuid,
+    _version,
     refusal_parts,
 )
 from .utils import envelope
@@ -52,6 +53,9 @@ class SkillWriteRefused(SkillRefused):
                     "answers with the change if it was made, and never makes it twice."]
         if self.reason == "invalid_skill":
             issues = [i for i in details.get("issues") or [] if isinstance(i, dict) and i.get("message")]
+            if self.action == "move" and any(i.get("code") == "name_folder_mismatch" for i in issues):
+                return ["A move cannot rename a skill. Call skill_move with a to_path whose last part is the skill's "
+                        "present name, and no change_id."]
             return [f"Fix {i['path']}: {i['message']}" if i.get("path") else f"Fix: {i['message']}" for i in issues]
         if self.reason == "conflict":
             if self.action == "update":
@@ -265,3 +269,92 @@ def skill_update(client, tree_uuid, skill_uuid, base_commit, files=None, remove=
     return envelope(summary=f"Updated {_named(data['skills'])}.", data=data,
                     next_steps=[f"Read it back with skill_read and skill_uuid {skill_uuid}.",
                                 _edit_step(data["commit"])])
+
+
+def skill_move(client, tree_uuid, skill_uuid, to_path, base_commit="", change_id="") -> dict:
+    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    skill_uuid = _uuid(skill_uuid, "skill_uuid")
+    to_path = _skill_path(to_path, "to_path")
+    base_commit = _base_commit(base_commit)
+    change_id = _change_id(change_id)
+    body = {"changeId": change_id, "to": to_path}
+    if base_commit:
+        body["baseCommit"] = base_commit
+    response = _write(client, "POST", f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/skills/{skill_uuid}/move", change_id,
+                      "move", body)
+    data = _data(response, change_id)
+    return envelope(summary=f"Moved {len(data['skills'])} skill(s). Now at: {_named(data['skills'])}.", data=data,
+                    next_steps=[f"See the new place with skills_browse and path {to_path}."])
+
+
+def _already_deleted(skill_uuid: str, last_path) -> dict:
+    return envelope(summary=f"The skill{f' {last_path}' if last_path else ''} is already deleted. Nothing was changed.",
+                    data={"skill_uuid": skill_uuid, "last_path": last_path, "deleted": True},
+                    next_steps=[f"To bring it back, call skill_revert with skill_uuid {skill_uuid} and no version."])
+
+
+def _nested_below(client, tree_uuid: str, path: str) -> tuple:
+    """(paths of what is directly under a skill, whether there are more)."""
+    response = _get(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/browse", {"path": path})
+    children = [c.get("path") for c in response.get("children") or [] if isinstance(c, dict)]
+    return children, bool(response.get("nextCursor"))
+
+
+def skill_delete(client, tree_uuid, skill_uuid, include_nested=False, base_commit="", change_id="") -> dict:
+    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    skill_uuid = _uuid(skill_uuid, "skill_uuid")
+    base_commit = _base_commit(base_commit)
+    retrying = bool(_text(change_id))
+    change_id = _change_id(change_id)
+    one = f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/skills/{skill_uuid}"
+    history = _get(client, f"{one}/versions")
+    skill = history.get("skill") if isinstance(history.get("skill"), dict) else {}
+    rows = [v for v in history.get("versions") or [] if isinstance(v, dict)]
+    deleted = bool(skill.get("deleted"))
+    path = skill.get("path") or (max(rows, key=lambda v: v.get("versionNumber") or 0).get("path") if rows else None)
+    # A retry goes on to the server, which answers the delete that landed.
+    if deleted and not retrying:
+        return _already_deleted(skill_uuid, path)
+    if not deleted and include_nested is not True:
+        children, more = _nested_below(client, tree_uuid, path)
+        if children:
+            named = ", ".join(str(c) for c in children) + (" and more" if more else "")
+            return {"error": f"{path} was not deleted: it holds nested skills that would be deleted with it "
+                             f"({named}, with everything below them).",
+                    "next_steps": ["Tell the user what would go. If they want all of it deleted, call skill_delete "
+                                   "again with include_nested=true."]}
+    params = {"changeId": change_id}
+    if base_commit:
+        params["baseCommit"] = base_commit
+    try:
+        response = _write(client, "DELETE", one, change_id, "delete", params=params)
+    except SkillWriteRefused as e:
+        if deleted and e.status == 404:
+            return _already_deleted(skill_uuid, path)
+        raise
+    data = _data(response, change_id)
+    steps = [f"To bring a deleted skill back, call skill_revert with its skill_uuid. {path} is {skill_uuid}."]
+    if len(data["skills"]) > 1:
+        steps.append("Each skill is restored on its own, the one highest in the tree first.")
+    return envelope(summary=f"Deleted {len(data['skills'])} skill(s): {_named(data['skills'])}. Their history is kept.",
+                    data=data, next_steps=steps)
+
+
+def skill_revert(client, tree_uuid, skill_uuid, version="", path="", semver="", base_commit="", change_id="") -> dict:
+    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    skill_uuid = _uuid(skill_uuid, "skill_uuid")
+    version = _version(version) if _text(version) else None
+    path = _skill_path(path) if _text(path) else None
+    base_commit = _base_commit(base_commit)
+    change_id = _change_id(change_id)
+    body = {"changeId": change_id}
+    for name, value in (("version", version), ("path", path), ("semver", _text(semver)), ("baseCommit", base_commit)):
+        if value:
+            body[name] = value
+    response = _write(client, "POST", f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/skills/{skill_uuid}/revert", change_id,
+                      "revert", body)
+    data = {**_data(response, change_id), "semver": response.get("semver")}
+    source = f"the files of version {version}" if version else "its last files"
+    return envelope(summary=f"{_named(data['skills'])} now holds {source}. Skills nested under it were not changed.",
+                    data=data, next_steps=[f"Read it back with skill_read and skill_uuid {skill_uuid}.",
+                                           _edit_step(data["commit"])])

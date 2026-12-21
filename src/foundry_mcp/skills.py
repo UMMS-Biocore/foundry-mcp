@@ -436,6 +436,7 @@ def skill_deleted_list(client, tree_uuid) -> dict:
     } for s in response.get("skills") or [] if isinstance(s, dict)]
     summary = f"{len(rows)} deleted skill(s), newest deletion first."
     steps = ["Call skill_versions with a deleted skill's uuid for its history, "
-             "or skill_read with its uuid for its last content."] if rows else []
+             "or skill_read with its uuid for its last content.",
+             "Bring one back with skill_revert and its uuid as skill_uuid."] if rows else []
     return envelope(summary=_with_freshness(summary, response), data={"skills": rows, **_freshness(response)},
                     next_steps=steps)
