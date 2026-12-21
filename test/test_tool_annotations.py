@@ -84,6 +84,15 @@ def test_tools_that_spend_compute_or_publish_outside_are_open_world(name):
     assert annotations.openWorldHint is True
 
 
+def test_capturing_an_example_writes_but_is_not_destructive():
+    # Each capture is stored as a new record; an earlier one is never
+    # overwritten or deleted.
+    annotations = annotations_for("capture_process_example")
+    assert annotations.readOnlyHint is False
+    assert annotations.destructiveHint is False
+    assert annotations.openWorldHint is False
+
+
 def test_name_prefixes_that_only_read_are_read_only():
     for name, annotations in TOOL_ANNOTATIONS.items():
         if name.startswith(("list_", "get_", "search_", "check_")):

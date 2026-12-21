@@ -86,6 +86,9 @@
   A server without sizes keeps working with numbers and a confirmation.
 
 ### Fixed
+- **`capture_process_example`** is no longer marked destructive. Each capture
+  is stored as a new record and earlier ones are kept, so nothing is
+  overwritten or deleted. It is still marked as a tool that writes.
 - **Script asset tools report the server's reason**: `list_process_script_assets`,
   `put_process_script_asset` and `delete_process_script_asset` now fail the way
   the publication tools do. A refusal, such as an edit to a published revision,
