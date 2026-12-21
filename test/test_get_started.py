@@ -9,6 +9,8 @@ certain, so the recipes live in one.
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.foundry_mcp import server
 
 
@@ -75,7 +77,7 @@ class TestGetStarted:
 
     def test_an_unknown_topic_falls_back_to_everything(self):
         parsed = _recipes(topic="quantum teleportation")
-        assert len(parsed["data"]["recipes"]) == 7
+        assert len(parsed["data"]["recipes"]) == 8
         assert "all" in parsed["summary"].lower()
 
     def test_the_knowledge_topic_names_the_knowledge_base_tools(self):
@@ -100,6 +102,17 @@ class TestGetStarted:
         # The trade-off is told, not hidden.
         assert "largest step" in chained
         assert "review" in chained
+
+    @pytest.mark.parametrize("topic", ["write a skill", "save as a skill", "Edit a skill", "change_a_skill"])
+    def test_the_skill_change_recipe_reads_before_it_writes(self, topic):
+        parsed = _recipes(topic=topic)
+        assert [r["id"] for r in parsed["data"]["recipes"]] == ["change_a_skill"]
+        steps = " ".join(parsed["data"]["recipes"][0]["steps"])
+        order = [steps.index(t) for t in ("skills_catalog(", "skills_browse(", "skill_read(", "skill_update(")]
+        assert order == sorted(order)
+        assert steps.rindex("skill_read(") > steps.index("skill_update(")
+        for word in ("can_write", "base_commit", "skill_create", "change_id"):
+            assert word in steps
 
     def test_repeats_the_compute_guardrail(self):
         parsed = _recipes()

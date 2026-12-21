@@ -2,7 +2,7 @@
 Reading skills: the lab knowledge Foundry Connect keeps as trees of folders,
 each skill a folder with a SKILL.md and its supporting files, versioned in git.
 
-Every function here only reads. Each one sends GET through `send_request`, so
+Every function here only reads; skill_writes.py holds the changes. Each one sends GET through `send_request`, so
 a refusal keeps the server's `reason` and `details` (a version reference that
 matches two versions names both, for example). A version reference (a number,
 `#3`, a semver or a commit) only ever travels as a query parameter, so the
@@ -66,20 +66,27 @@ def _get(client, endpoint: str, params: dict = None) -> dict:
         answer = send_request(client, "GET", endpoint, params=query or None, retry=True)
     except RequestFailed as e:
         raise SkillRefused(None, e.reason, None, e.message) from e
-    body = answer.body if isinstance(answer.body, dict) else {}
     if 200 <= answer.status < 300:
-        return body
+        return answer.body if isinstance(answer.body, dict) else {}
+    reason, details, message = refusal_parts(answer, "This account may not read that.")
+    raise SkillRefused(answer.status, reason, details, message)
+
+
+def refusal_parts(answer, forbidden: str) -> tuple:
+    """(reason, details, message) of a refusal. `forbidden` is the sentence for
+    a 403 that carries none of its own."""
+    body = answer.body if isinstance(answer.body, dict) else {}
     message = body.get("message") if isinstance(body.get("message"), str) and body.get("message").strip() else None
     if message is None:
         if answer.status == 404:
             message = NOT_FOUND_SENTENCE
         elif answer.status == 403:
-            message = "This account may not read that."
+            message = forbidden
         else:
             message = f"Foundry Connect refused the request (HTTP {answer.status})."
     reason = body.get("reason") if isinstance(body.get("reason"), str) else None
-    return_details = body.get("details") if isinstance(body.get("details"), (dict, list)) else None
-    raise SkillRefused(answer.status, reason, return_details, message.strip())
+    details = body.get("details") if isinstance(body.get("details"), (dict, list)) else None
+    return reason, details, message.strip()
 
 
 def _uuid(value, name: str) -> str:
@@ -176,6 +183,8 @@ def _read_node(client, tree_uuid: str, path: str) -> dict:
             summary += " The file list is cut."
         steps.append(f"Read another file with skill_read, skill_uuid {skill_uuid} and file set to its path.")
         steps.append(f"Call skill_versions with skill_uuid {skill_uuid} for its history.")
+        steps.append(f'Before a change, call skill_read with skill_uuid {skill_uuid} and file="SKILL.md": this answer '
+                     "has no frontmatter, and that one gives the base_commit skill_update needs.")
         if data["has_children"]:
             steps.append(f"It holds nested skills: call skills_browse with path {data['path']}.")
     return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
@@ -196,6 +205,8 @@ def _read_file(client, tree_uuid: str, skill_uuid: str, file: str, version) -> d
         "deleted": deleted,
         "version": number,
         "commit": response.get("commit"),
+        "base_commit": response.get("headCommit"),
+        "can_write": response.get("canWrite"),
         "skill_path": skill_path,
         "file": {"path": file_info.get("path", file), "size": file_info.get("size")},
         "binary": binary,
@@ -213,6 +224,14 @@ def _read_file(client, tree_uuid: str, skill_uuid: str, file: str, version) -> d
     elif truncated:
         summary += f" The text is cut (at most {SKILL_TEXT_MAX} characters reach the chat; the server cuts at 1 MiB)."
     steps = [f"Call skill_versions with skill_uuid {data['skill_uuid']} for the other versions."]
+    if data["can_write"] is True:
+        if deleted:
+            steps.append(f"Restore it with skill_revert and skill_uuid {data['skill_uuid']}.")
+        elif not data["base_commit"]:
+            steps.append("This is an older version. Read it with no version before a change, or put this version back "
+                         "with skill_revert.")
+        elif not binary and not truncated:
+            steps.append(f"To change this file, call skill_update with base_commit {data['base_commit']}.")
     return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
 
 
@@ -344,8 +363,9 @@ def skills_browse(client, tree_uuid, path="", cursor=None, type=None) -> dict:
         steps.append("Open a folder with skills_browse and its path.")
     if next_cursor:
         steps.append(f"More entries follow: call skills_browse again with cursor {next_cursor}.")
-    data = {"tree": response.get("tree"), "path": path, "children": children, "next_cursor": next_cursor,
-            **_freshness(response)}
+    tree = response.get("tree") if isinstance(response.get("tree"), dict) else {}
+    data = {"tree": {"uuid": tree.get("uuid"), "title": tree.get("title")}, "can_write": tree.get("canWrite"),
+            "path": path, "children": children, "next_cursor": next_cursor, **_freshness(response)}
     return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
 
 
@@ -416,6 +436,7 @@ def skill_deleted_list(client, tree_uuid) -> dict:
     } for s in response.get("skills") or [] if isinstance(s, dict)]
     summary = f"{len(rows)} deleted skill(s), newest deletion first."
     steps = ["Call skill_versions with a deleted skill's uuid for its history, "
-             "or skill_read with its uuid for its last content."] if rows else []
+             "or skill_read with its uuid for its last content.",
+             "Bring one back with skill_revert and its uuid as skill_uuid."] if rows else []
     return envelope(summary=_with_freshness(summary, response), data={"skills": rows, **_freshness(response)},
                     next_steps=steps)

@@ -3,6 +3,23 @@
 ## [Unreleased]
 
 ### Added
+- **`skill_create`** and **`skill_update`**: write a skill, or change its files
+  as one new version. An update needs the `base_commit` that `skill_read` now
+  answers, and is refused with `conflict` when someone changed the skill
+  since. It replaces no file the caller cannot have read in full (over 100000
+  characters, or not text), and neither replaces nor removes a file of a
+  nested skill. `semver` raises the
+  skill's version without editing the header by hand.
+- **`skill_move`**, **`skill_delete`** and **`skill_revert`**: move a skill with
+  the skills nested under it, delete one, and go back to an earlier version or
+  restore a deleted skill. Deleting a skill that holds others names them and
+  needs `include_nested=true`.
+- Every skill change carries a `change_id`. A call whose answer was lost is
+  repeated with the same id and never lands twice.
+- `skills_browse` and file reads with `skill_read` answer `can_write`.
+  `get_started` gains an `edit a skill` topic.
+- These tools need a Foundry Connect version whose skill reads answer the
+  commit to base a change on.
 - **`skills_catalog`**: lists the skill trees the account can read, the lab
   knowledge Foundry Connect keeps as skills, and whether each is on for the
   caller. Pages with `cursor`; `include_inactive` also lists trees that are off.
@@ -21,7 +38,7 @@
   the tree, each with its last path and last version.
 - The server now sends `instructions` to every client: read `skills_catalog`
   first when a task might be covered by lab knowledge. `get_started` gains a
-  `skills` topic with the tool chain. Every skill tool only reads, keeps a
+  `skills` topic with the tool chain. Every skill tool keeps a
   refusal's `reason` and `details`, and passes on `stale` when the tree
   could not be brought up to date.
 - **`save_knowledge_note`**: saves a note in a knowledge base. Without a slug

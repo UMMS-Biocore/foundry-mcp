@@ -1,6 +1,6 @@
 """Tests for the skill tools: reading a skill or one of its files now or at a
 version, the catalog, browsing a tree, a skill's history, a diff between two
-versions and a tree's deleted skills. Every tool only reads."""
+versions and a tree's deleted skills. Every tool here only reads."""
 import json
 from unittest.mock import MagicMock, patch
 
@@ -209,6 +209,24 @@ class TestSkillRead:
         assert out["status"] == 404
         assert "not found" in out["error"]
 
+    def test_node_read_points_at_the_file_read_before_an_edit(self):
+        out, _ = _run(server.skill_read, {NODE: _ok(_node())}, tree_uuid=TREE, path="lab/qc")
+        assert any('file="SKILL.md"' in step and "skill_update" in step for step in out["next_steps"])
+
+    def test_file_read_says_what_a_change_needs(self):
+        body = {**_file(), "headCommit": "a" * 40, "canWrite": True}
+        out, _ = _run(server.skill_read, {FILE: _ok(body)}, tree_uuid=TREE, skill_uuid=SKILL)
+        assert out["data"]["base_commit"] == "a" * 40 and out["data"]["can_write"] is True
+        assert any("skill_update" in step and "a" * 40 in step for step in out["next_steps"])
+
+    @pytest.mark.parametrize("extra", [
+        {"canWrite": True, "headCommit": None}, {"canWrite": False, "headCommit": "a" * 40},
+        {"canWrite": True, "headCommit": "a" * 40, "truncated": True}, {}])
+    def test_file_read_offers_no_change_it_cannot_make(self, extra):
+        out, _ = _run(server.skill_read, {FILE: _ok({**_file(), **extra})}, tree_uuid=TREE, skill_uuid=SKILL,
+                      version="1")
+        assert not any("skill_update" in step and "a" * 40 in step for step in out["next_steps"])
+
     def test_connection_failure(self):
         out, _ = _run(server.skill_read, {NODE: RequestFailed("connection_failed", "Foundry Connect could not be reached (ConnectTimeout).", True)},
                       tree_uuid=TREE, path="lab/qc")
@@ -275,6 +293,14 @@ class TestSkillsBrowse:
         assert out["data"]["children"][1]["skill_uuid"] is None
         assert out["data"]["next_cursor"] == "n2"
         assert out["data"]["stale"] is False
+
+    @pytest.mark.parametrize("can_write", [True, False])
+    def test_says_whether_the_caller_may_write(self, can_write):
+        body = {"tree": {"uuid": TREE, "title": "Lab methods", "canWrite": can_write}, "path": "", "children": [],
+                "nextCursor": None, "stale": False}
+        out, _ = _run(server.skills_browse, {BROWSE: _ok(body)}, tree_uuid=TREE)
+        assert out["data"]["can_write"] is can_write
+        assert out["data"]["tree"] == {"uuid": TREE, "title": "Lab methods"}
 
     def test_root_sends_no_path(self):
         body = {"tree": {"uuid": TREE, "title": "Lab methods"}, "path": "", "children": [], "nextCursor": None,
@@ -348,6 +374,7 @@ class TestSkillDeletedList:
         assert sent == [(DELETED, None)]
         assert out["data"]["skills"] == [{"uuid": SKILL, "last_path": "lab/qc",
                                           "deleted_at": "2026-12-10T00:00:00.000Z", "last_version": 3}]
+        assert any("skill_revert" in step for step in out["next_steps"])
         assert any("skill_versions" in step for step in out["next_steps"])
 
 

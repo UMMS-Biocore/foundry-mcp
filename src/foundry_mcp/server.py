@@ -59,6 +59,7 @@ from . import hpc_apps as _hpc_apps
 from . import compute as _compute
 from . import knowledge as _knowledge
 from . import knowledge_notes as _knowledge_notes
+from . import skill_writes as _skill_writes
 from . import skills as _skills
 
 
@@ -3930,6 +3931,9 @@ def _skill_error(e: Exception) -> str:
     details, and says what to call next."""
     if isinstance(e, _skills.SkillRefused):
         result = {"error": e.message, "status": e.status, "reason": e.reason, "details": e.details}
+        change_id = getattr(e, "change_id", None)
+        if change_id:
+            result["change_id"] = change_id
         steps = e.next_steps()
         if steps:
             result["next_steps"] = steps
@@ -3954,6 +3958,10 @@ def skill_read(tree_uuid: str, path: str = "", skill_uuid: str = "", version: st
     A binary file is named as binary and not shown. Text over 100000
     characters is cut and says truncated. stale true means the tree could not
     be brought up to date just now, so the answer may be out of date.
+
+    A file read also answers can_write (whether you may change this tree) and
+    base_commit, which skill_update needs. base_commit is null for an older
+    version: read the newest one before a change.
 
     Args:
         tree_uuid: The skill tree uuid, from skills_catalog.
@@ -3995,7 +4003,8 @@ def skills_browse(tree_uuid: str, path: str = "", cursor: str = "", type: str = 
     List the folders and skills directly inside one folder of a skill tree,
     40 at a time. An entry with a skill_uuid is a skill (read it with
     skill_read); one with has_children holds more (browse its path). stale
-    true means the answer may be out of date. Read only.
+    true means the answer may be out of date. can_write says whether you may
+    change the skills of this tree. Read only.
 
     Args:
         tree_uuid: The skill tree uuid, from skills_catalog.
@@ -4063,6 +4072,176 @@ def skill_deleted_list(tree_uuid: str) -> str:
         return json.dumps(_skills.skill_deleted_list(get_client(), tree_uuid), indent=2)
     except Exception as e:
         logger.error(f"Error listing deleted skills: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_create(tree_uuid: str, path: str, files: list[dict], change_id: str = "") -> str:
+    """
+    Create a skill: a folder of a skill tree with a SKILL.md and, if wanted,
+    supporting files. Confirm the path and the text with the user first.
+
+    You need a tree you may change: can_write is true in skills_browse. If no
+    tree has it, tell the user, since these tools cannot make a tree yet.
+    Every folder above the path must already be a skill: for lab/qc, create
+    lab first.
+
+    A minimal SKILL.md, for the path lab/qc (name is the last part of the path):
+
+        ---
+        name: qc
+        description: How to check the quality of reads, and when to use this.
+        metadata:
+          version: "1.0.0"
+        ---
+        # Quality control
+
+    Every call gets a change_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that change_id: the skill is
+    never created twice. Leave it blank for a new change.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        path: Where the skill goes, such as lab/qc: lower case letters, digits and '-'.
+        files: The files, each {"path": "SKILL.md", "content": "<text>"}. SKILL.md is required. At most 200.
+        change_id: Optional. The change_id of an earlier call to retry.
+    """
+    try:
+        return json.dumps(_skill_writes.skill_create(get_client(), tree_uuid, path, files, change_id), indent=2)
+    except Exception as e:
+        logger.error(f"Error creating a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_update(tree_uuid: str, skill_uuid: str, base_commit: str, files: Optional[list[dict]] = None,
+                 remove: Optional[list[str]] = None, semver: str = "", change_id: str = "") -> str:
+    """
+    Change a skill's files as one new version. Older versions are kept.
+    Confirm the change with the user first.
+
+    Each file is replaced whole, so read it first with skill_read (skill_uuid
+    and file) and send back all of its text with your change in it. Pass the
+    base_commit that read answered: when someone changed the skill since, the
+    update is refused with reason conflict, and you read, merge and try again.
+
+    A file too long for skill_read to show in full, or one that is not text,
+    is not replaced. A nested skill's files are changed through that skill's
+    own skill_uuid.
+
+    Every call gets a change_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that change_id: the change is
+    never made twice. Leave it blank for a new change.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid, from skills_browse or skill_read.
+        base_commit: The base_commit skill_read answered for the text you changed.
+        files: Files to write, each {"path": "reference/a.md", "content": "<all of its text>"}.
+        remove: Paths of files to take out of the skill. SKILL.md cannot be removed.
+        semver: Optional. The skill's new version, such as 1.0.1. It is written into SKILL.md for you.
+        change_id: Optional. The change_id of an earlier call to retry.
+    """
+    try:
+        result = _skill_writes.skill_update(get_client(), tree_uuid, skill_uuid, base_commit, files, remove, semver,
+                                            change_id)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error updating a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_move(tree_uuid: str, skill_uuid: str, to_path: str, base_commit: str = "", change_id: str = "") -> str:
+    """
+    Move a skill to another folder, together with every skill nested under it. The
+    answer lists each skill moved. The folder above the new path must already
+    be a skill, and nothing may be at the new path. Confirm with the user first.
+
+    The last part of the path must stay the same: it is the skill's name, and
+    a move cannot rename a skill.
+
+    Every call gets a change_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that change_id. Leave it
+    blank for a new change.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid, from skills_browse or skill_read.
+        to_path: The whole new path, such as methods/qc for the skill lab/qc.
+        base_commit: Optional. The base_commit skill_read answered. Refuses the move if the skill changed since.
+        change_id: Optional. The change_id of an earlier call to retry.
+    """
+    try:
+        result = _skill_writes.skill_move(get_client(), tree_uuid, skill_uuid, to_path, base_commit, change_id)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error moving a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_delete(tree_uuid: str, skill_uuid: str, include_nested: bool = False, base_commit: str = "",
+                 change_id: str = "") -> str:
+    """
+    Delete a skill. A skill that holds nested skills is not deleted: the
+    answer names them, and include_nested=true deletes them with it. Confirm
+    with the user first, naming everything that would go.
+
+    The history is kept, so skill_revert can restore a deleted skill.
+
+    Every call gets a change_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that change_id. Leave it
+    blank for a new change.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid, from skills_browse or skill_read.
+        include_nested: Also delete every skill nested under it.
+        base_commit: Optional. The base_commit skill_read answered. Refuses the delete if the skill changed since.
+        change_id: Optional. The change_id of an earlier call to retry.
+    """
+    try:
+        result = _skill_writes.skill_delete(get_client(), tree_uuid, skill_uuid, include_nested, base_commit,
+                                            change_id)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error deleting a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_revert(tree_uuid: str, skill_uuid: str, version: str = "", path: str = "", semver: str = "",
+                 base_commit: str = "", change_id: str = "") -> str:
+    """
+    Put a skill back to the files of an earlier version, or restore a deleted
+    skill. Either one is saved as a new version, so nothing is lost. Skills
+    nested under it are not changed. Confirm with the user first.
+
+    A live skill needs version, from skill_versions. A deleted skill needs
+    neither version nor path: it comes back with its last files at its last
+    path. When that path is taken, pass path, ending in the same folder name.
+    When a whole branch was deleted, restore the skill highest in the tree first.
+
+    Every call gets a change_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that change_id. Leave it
+    blank for a new change.
+
+    Args:
+        tree_uuid: The skill tree uuid.
+        skill_uuid: The skill uuid. For a deleted skill, from skill_deleted_list.
+        version: The version to go back to: a number (#3), a semver or a commit. Required for a live skill.
+        path: Optional. Only for a deleted skill: where to restore it.
+        semver: Optional. The version number to give the result, such as 1.2.0.
+        base_commit: Optional. The base_commit skill_read answered. Refuses the revert if the skill changed since.
+        change_id: Optional. The change_id of an earlier call to retry.
+    """
+    try:
+        result = _skill_writes.skill_revert(get_client(), tree_uuid, skill_uuid, version, path, semver, base_commit,
+                                            change_id)
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error reverting a skill: {e}")
         return _skill_error(e)
 
 
@@ -7299,9 +7478,42 @@ _RECIPES = [
             "When an answer says stale, say that it may be out of date.",
         ],
     },
+    {
+        "id": "change_a_skill",
+        "name": "Write or change a skill",
+        "when": "The user wants lab knowledge saved as a skill, or a skill "
+                "edited, moved, deleted or put back to an earlier version.",
+        "steps": [
+            "skills_catalog(): find the tree the skill belongs in.",
+            "skills_browse(tree_uuid='<uuid>', path='') and check can_write. "
+            "When no tree has can_write true, tell the user: these tools "
+            "cannot make a tree yet.",
+            "To change a skill, skill_read(tree_uuid='<uuid>', "
+            "skill_uuid='<uuid>', file='SKILL.md') for its whole text and its "
+            "base_commit. Read every other file you will replace too.",
+            "Show the user the change and get a yes, then "
+            "skill_update(tree_uuid='<uuid>', skill_uuid='<uuid>', "
+            "base_commit='<base_commit>', files=[...], semver='<next version>'). "
+            "Each file is replaced whole.",
+            "For a new skill, skill_create(tree_uuid='<uuid>', path='<path>', "
+            "files=[...]) with a SKILL.md instead. Every folder above it must "
+            "already be a skill.",
+            "Read it back with skill_read(tree_uuid='<uuid>', "
+            "skill_uuid='<uuid>') and tell the user the new version.",
+            "On conflict, read again, merge and update with the new "
+            "base_commit. When an answer was lost, call again with the same "
+            "arguments and the change_id it named.",
+            "skill_move moves a skill to another folder, skill_delete deletes one, "
+            "and skill_revert goes back to an earlier version or restores a "
+            "deleted skill.",
+        ],
+    },
 ]
 
 _RECIPE_TOPICS = {
+    # Before use_skills, whose "skill" also matches these.
+    "change_a_skill": ("change_a_skill", "write a skill", "save as a skill", "edit a skill", "change a skill",
+                       "create a skill", "update a skill", "new skill"),
     # Before the knowledge base topic: "lab knowledge" also contains "knowledge".
     "use_skills": ("skill", "lab knowledge"),
     "answer_from_a_knowledge_base": ("knowledge", "study", "studies", "claim",
@@ -7345,12 +7557,12 @@ def get_started(topic: str = "") -> str:
     pipeline. It returns the tool chain for the journeys people arrive with:
     starting an analysis from a goal, working out why a run failed, finding
     results, answering a question about a project or a study from its
-    knowledge bases, using the lab's skills, and running a chain of workspace
-    steps without keeping a session open.
+    knowledge bases, using the lab's skills, writing or changing a skill, and
+    running a chain of workspace steps without keeping a session open.
 
     Args:
         topic: Optional. Narrow to one journey, e.g. "start", "failed",
-            "results", "knowledge", "skills", "chain", "notebooks". An unrecognised topic
+            "results", "knowledge", "skills", "edit a skill", "chain", "notebooks". An unrecognised topic
             returns all of them.
     """
     try:
