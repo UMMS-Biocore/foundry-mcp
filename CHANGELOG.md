@@ -8,8 +8,13 @@
   timeout, a gateway 502 or 504, and the server's "still being saved" answer are
   retried with the same key, so a retry cannot save a second row. A key the
   server says was already used for a different save is refused with an error
-  that names the `saved_id`. These tools need a Foundry Connect version that
-  accepts the header; an older one ignores it.
+  that names the `saved_id`. A save that could not be confirmed (a 502, a 504,
+  a dropped connection, or a save still running after the retries, at most
+  about 90 seconds in all) is reported as possibly made, with a pointer to
+  check before trying again. Only these three tools send a key.
+  **Requirement:** retry safety needs a Foundry Connect server that supports
+  the `Idempotency-Key` header (the hosted connector does). Against an older
+  server a retried save can create a second copy.
 
 ### Added
 - **`skill_create`** and **`skill_update`**: write a skill, or change its files

@@ -8116,33 +8116,66 @@ def list_process_parameters() -> str:
 
 
 _SAVE_ATTEMPTS = 5
+_SAVE_DEADLINE_SECONDS = 90
 _SAVE_KEY_USED_CODE = 1042
+_SAVE_MAY_HAVE_LANDED = (
+    " The save may have been made. Check (for example with list_all_processes or "
+    "list_pipelines) before trying again; a repeat of this call makes a new save."
+)
+
+
+def _saved_but_unreadable(what: str, body) -> ToolError:
+    """A save that succeeded (2xx) whose answer this tool could not use. Never reads as a failed save."""
+    raw = json.dumps(body, default=str)
+    if len(raw) > 2000:
+        raw = raw[:2000] + "..."
+    saved_id = body.get("id") if isinstance(body, dict) else None
+    return ToolError(json.dumps({
+        "error": f"The save succeeded, but {what}. Do not repeat it: check the saved row.",
+        "saved": True,
+        "saved_id": saved_id,
+        "response": raw,
+    }))
+
+
+def _validated_process(body):
+    """The SDK's ProcessResponse for a saved process, or a ToolError saying the save succeeded."""
+    from pydantic import TypeAdapter
+    from viafoundry.models.domain.process import ProcessResponse
+
+    try:
+        return TypeAdapter(ProcessResponse).validate_python(body)
+    except Exception as e:
+        raise _saved_but_unreadable(f"its answer could not be read ({type(e).__name__})", body) from e
 
 
 def _keyed_save(method: str, endpoint: str, data: dict = None):
     """
     Send one save that creates a row, with a fresh idempotency key for this
-    tool call, and return the parsed answer.
+    tool call, and return the parsed answer (a JSON object).
 
     A dropped connection, a timeout, a gateway 502 or 504 and the server's
     "still being saved" 409 are retried with the same key, so a retry cannot
-    create a second row: the server answers the first result again. Raises
-    ToolError for a refusal. A refusal that says the key was already used for
-    another save (code 1042) names the row that save made as `saved_id`.
+    create a second row: the server answers the first result again. Retrying
+    stops after _SAVE_ATTEMPTS attempts or _SAVE_DEADLINE_SECONDS in all.
+    Raises ToolError for a refusal. When the last answer left the save
+    unconfirmed the error says it may have been made. A refusal that says the
+    key was already used for another save (code 1042) names the row that save
+    made as `saved_id`.
     """
     save_id = "mcp-" + uuid.uuid4().hex
     try:
         status, body = request_json(
             get_client(), method, endpoint, data=data,
             headers={SAVE_KEY_HEADER: save_id}, retry=True, attempts=_SAVE_ATTEMPTS,
+            deadline_seconds=_SAVE_DEADLINE_SECONDS,
         )
     except RequestFailed as e:
-        message = e.message
-        if e.may_have_arrived:
-            message += (" The save may have been made. Check before trying again; "
-                        "a repeat of this call makes a new save.")
+        message = e.message + (_SAVE_MAY_HAVE_LANDED if e.may_have_arrived else "")
         raise ToolError(json.dumps({"error": message, "reason": e.reason})) from e
     if status < 400:
+        if not isinstance(body, dict):
+            raise _saved_but_unreadable("its answer was not a JSON object", body)
         return body
     server_message = body.get("message") if isinstance(body, dict) else None
     if isinstance(body, dict) and body.get("code") == _SAVE_KEY_USED_CODE:
@@ -8153,10 +8186,13 @@ def _keyed_save(method: str, endpoint: str, data: dict = None):
             "saved_id": saved_id,
             "status": status,
         }))
-    raise ToolError(json.dumps({
-        "error": server_message or f"Foundry Connect refused the save (HTTP {status}).",
-        "status": status,
-    }))
+    unconfirmed = status in (502, 504) or (
+        status == 409 and isinstance(server_message, str) and "still being saved" in server_message
+    )
+    message = server_message or f"Foundry Connect refused the save (HTTP {status})."
+    if unconfirmed:
+        message += _SAVE_MAY_HAVE_LANDED
+    raise ToolError(json.dumps({"error": message, "status": status, "may_have_been_saved": unconfirmed}))
 
 
 class _KeyedSaveClient:
@@ -8166,6 +8202,8 @@ class _KeyedSaveClient:
     """
 
     def call(self, method, endpoint, params=None, data=None, files=None):
+        if params or files:
+            raise ValueError("a keyed save sends neither query parameters nor files")
         return _keyed_save(method, endpoint, data)
 
 
@@ -8179,11 +8217,8 @@ def duplicate_process(process_id: str) -> str:
         via_client = get_client()
         logger.info(f"Duplicating process {process_id}")
         
-        from pydantic import TypeAdapter
-        from viafoundry.models.domain.process import ProcessResponse
-
         body = _keyed_save("POST", f"/api/v1/process/{process_id}/duplicate")
-        duplicated = TypeAdapter(ProcessResponse).validate_python(body)
+        duplicated = _validated_process(body)
         result = serialize_response(duplicated)
 
         return json.dumps(result, indent=2)
@@ -8321,14 +8356,11 @@ def create_process(process_data: dict) -> str:
         
         # SDK accepts ProcessConfig object as process_data argument
         try:
-            from pydantic import TypeAdapter
-            from viafoundry.models.domain.process import ProcessResponse
-
             body = _keyed_save(
                 "POST", "/api/v1/process",
                 process_config.model_dump(mode="json", exclude_none=True, by_alias=True),
             )
-            process = TypeAdapter(ProcessResponse).validate_python(body)
+            process = _validated_process(body)
             result = serialize_response(process)
             return json.dumps(result, indent=2)
         except ToolError:
