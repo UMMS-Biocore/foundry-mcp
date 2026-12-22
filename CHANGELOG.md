@@ -9,8 +9,8 @@
   retried with the same key, so a retry cannot save a second row. A key the
   server says was already used for a different save is refused with an error
   that names the `saved_id`. A save that could not be confirmed (a 502, a 504,
-  a dropped connection, or a save still running after the retries, at most
-  about 90 seconds in all) is reported as possibly made, with a pointer to
+  a dropped connection, or a save still running after the retries; no new
+  attempt starts after about 90 seconds) is reported as possibly made, with a pointer to
   check before trying again. Only these three tools send a key.
   **Requirement:** retry safety needs a Foundry Connect server that supports
   the `Idempotency-Key` header (the hosted connector does). Against an older
