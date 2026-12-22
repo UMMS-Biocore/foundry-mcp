@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+- **`create_process`**, **`duplicate_process`** and **`create_pipeline`** send an
+  `Idempotency-Key` header, one new key per tool call. A dropped connection, a
+  timeout, a gateway 502 or 504, and the server's "still being saved" answer are
+  retried with the same key, so a retry cannot save a second row. A key the
+  server says was already used for a different save is refused with an error
+  that names the `saved_id`. These tools need a Foundry Connect version that
+  accepts the header; an older one ignores it.
+
 ### Added
 - **`skill_create`** and **`skill_update`**: write a skill, or change its files
   as one new version. An update needs the `base_commit` that `skill_read` now

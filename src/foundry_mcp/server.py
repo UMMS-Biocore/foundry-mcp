@@ -45,7 +45,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
 # Import from our modules
-from .client import RequestFailed, get_client, request_json, send_request
+from .client import SAVE_KEY_HEADER, RequestFailed, get_client, request_json, send_request
 from .config import (
     set_credentials, validate_credentials, get_fixed_hostname, get_credentials,
     HEADER_HOSTNAME, HEADER_TOKEN, HEADER_HOSTNAME_NEW, HEADER_TOKEN_NEW
@@ -8115,6 +8115,60 @@ def list_process_parameters() -> str:
 
 
 
+_SAVE_ATTEMPTS = 5
+_SAVE_KEY_USED_CODE = 1042
+
+
+def _keyed_save(method: str, endpoint: str, data: dict = None):
+    """
+    Send one save that creates a row, with a fresh idempotency key for this
+    tool call, and return the parsed answer.
+
+    A dropped connection, a timeout, a gateway 502 or 504 and the server's
+    "still being saved" 409 are retried with the same key, so a retry cannot
+    create a second row: the server answers the first result again. Raises
+    ToolError for a refusal. A refusal that says the key was already used for
+    another save (code 1042) names the row that save made as `saved_id`.
+    """
+    save_id = "mcp-" + uuid.uuid4().hex
+    try:
+        status, body = request_json(
+            get_client(), method, endpoint, data=data,
+            headers={SAVE_KEY_HEADER: save_id}, retry=True, attempts=_SAVE_ATTEMPTS,
+        )
+    except RequestFailed as e:
+        message = e.message
+        if e.may_have_arrived:
+            message += (" The save may have been made. Check before trying again; "
+                        "a repeat of this call makes a new save.")
+        raise ToolError(json.dumps({"error": message, "reason": e.reason})) from e
+    if status < 400:
+        return body
+    server_message = body.get("message") if isinstance(body, dict) else None
+    if isinstance(body, dict) and body.get("code") == _SAVE_KEY_USED_CODE:
+        saved_id = body.get("savedId")
+        raise ToolError(json.dumps({
+            "error": f"The save key of this call was already used for a different save (saved id {saved_id}). "
+                     "Nothing new was saved by this call.",
+            "saved_id": saved_id,
+            "status": status,
+        }))
+    raise ToolError(json.dumps({
+        "error": server_message or f"Foundry Connect refused the save (HTTP {status}).",
+        "status": status,
+    }))
+
+
+class _KeyedSaveClient:
+    """
+    The `call` the SDK's Pipelines API sends its requests through, sent as a
+    keyed save, so the SDK still builds the request body.
+    """
+
+    def call(self, method, endpoint, params=None, data=None, files=None):
+        return _keyed_save(method, endpoint, data)
+
+
 @_tool()
 def duplicate_process(process_id: str) -> str:
     """
@@ -8125,10 +8179,16 @@ def duplicate_process(process_id: str) -> str:
         via_client = get_client()
         logger.info(f"Duplicating process {process_id}")
         
-        duplicated = via_client.process.duplicate_process(process_id)
+        from pydantic import TypeAdapter
+        from viafoundry.models.domain.process import ProcessResponse
+
+        body = _keyed_save("POST", f"/api/v1/process/{process_id}/duplicate")
+        duplicated = TypeAdapter(ProcessResponse).validate_python(body)
         result = serialize_response(duplicated)
-        
+
         return json.dumps(result, indent=2)
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error duplicating process: {e}")
         return json.dumps({"error": str(e)})
@@ -8261,9 +8321,18 @@ def create_process(process_data: dict) -> str:
         
         # SDK accepts ProcessConfig object as process_data argument
         try:
-            process = via_client.process.create_process(process_data=process_config)
+            from pydantic import TypeAdapter
+            from viafoundry.models.domain.process import ProcessResponse
+
+            body = _keyed_save(
+                "POST", "/api/v1/process",
+                process_config.model_dump(mode="json", exclude_none=True, by_alias=True),
+            )
+            process = TypeAdapter(ProcessResponse).validate_python(body)
             result = serialize_response(process)
             return json.dumps(result, indent=2)
+        except ToolError:
+            raise
         except Exception as e:
             error_details = {
                 "error": str(e),
@@ -8275,7 +8344,9 @@ def create_process(process_data: dict) -> str:
                 error_details["status_code"] = e.status_code
             logger.error(f"Error creating process: {error_details}")
             return json.dumps(error_details, indent=2)
-            
+
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error creating process: {e}")
         return json.dumps({"error": str(e)})
@@ -11466,7 +11537,8 @@ def create_pipeline(
     builder, _ = _build_pipeline(via_client, processes, connections, inputs, outputs, modules)
     try:
         logger.info(f"Creating pipeline {name!r} with {len(builder.nodes)} nodes")
-        created = _pipelines(via_client).create_pipeline(
+        # The SDK builds the body; the request leaves as a keyed save.
+        created = type(_pipelines(via_client))(_KeyedSaveClient()).create_pipeline(
             name=name,
             pipeline_group_id=pipeline_group_id,
             nodes=builder.nodes,
@@ -11475,6 +11547,8 @@ def create_pipeline(
             description=description,
             **remove_none({"scriptPipeHeader": script_pipe_header}),
         )
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error creating pipeline: {e}")
         raise ToolError(json.dumps({"error": str(e)})) from e
