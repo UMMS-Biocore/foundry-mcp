@@ -17,6 +17,19 @@
   server a retried save can create a second copy.
 
 ### Added
+- **`download_file`** returns a figure or a PDF page as image content. For a
+  `.png`, `.jpg`, `.jpeg` or `.pdf` file, `delivery="auto"` (and the new
+  `delivery="image"`) has the Foundry Connect server render it, so the model
+  sees it without a code sandbox or an allowlisted host. A PDF comes back one
+  page at a time: `page=N` (1 based) picks the page, and the answer carries
+  `page_count`. Other files, and `delivery="url"` and `"inline"`, behave as
+  before. In `auto` mode an older server without the route (404 or 405), a
+  file over 50MB or a type it cannot render falls back to the inline or link
+  delivery; `delivery="image"` answers an error instead. A page past the end
+  of a PDF is an error that names `page_count`. The `if_download_blocked` hint
+  now says images and PDFs can be viewed without the sandbox.
+  **Requirement:** needs a Foundry Connect server with the image preview
+  route.
 - **`skill_create`** and **`skill_update`**: write a skill, or change its files
   as one new version. An update needs the `base_commit` that `skill_read` now
   answers, and is refused with `conflict` when someone changed the skill

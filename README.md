@@ -110,7 +110,7 @@ Access and manage Foundry Connect reports and files.
 | `fetch_report`         | Get complete report data with metadata               |
 | `list_processes`       | List all processes that generated output in a report |
 | `list_files`           | List files (all or by specific process)              |
-| `download_file`        | Download a file: up to 48 KB inline, larger as a link (`delivery="url"` always returns a link) |
+| `download_file`        | Download a file: a figure (.png, .jpg) or a PDF page comes back as an image you can see (`page=N` picks the PDF page), other files up to 48 KB inline, larger as a link (`delivery="url"` always returns a link) |
 | `load_file`            | Read one page of a table, or a small text file |
 | `upload_file`          | Upload files to reports                              |
 | `get_report_dirs`      | Get available directories for file uploads           |
@@ -574,9 +574,12 @@ Restart Claude Desktop after saving for the changes to take effect.
 
 ### claude.ai code sandbox
 
-`download_file` hands a large file over as a link for Claude to fetch in its
-code sandbox. On claude.ai that sandbox reaches only allowlisted hosts, so add
-your Foundry Connect host first: Settings, Capabilities, Code execution and
+Figures (.png, .jpg) and PDF pages need no sandbox and no allowlist:
+`download_file` has the Foundry Connect server render them and returns them as
+image content, one PDF page at a time (`page=N`). Any other large file is
+handed over as a link for Claude to fetch in its code sandbox. On claude.ai
+that sandbox reaches only allowlisted hosts, so for those files add your
+Foundry Connect host first: Settings, Capabilities, Code execution and
 file creation, set network egress to **Package managers and specific domains**
 and add the host under **Additional allowed domains**. On a Team or Enterprise
 plan an org admin does this in Admin settings, Capabilities. Then start a new

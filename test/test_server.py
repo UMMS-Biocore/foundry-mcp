@@ -1389,3 +1389,208 @@ class TestListFiles:
         result = self._list(self._client())
 
         assert len(result["files"]) == 4
+
+
+class TestDownloadFileImage:
+    """download_file returns images and PDF pages as MCP image content.
+
+    These mock the SDK client and the outbound HTTP calls. They do not
+    exercise a real deployment.
+    """
+
+    UUID = "0123456789abcdef0123456789abcdef"
+    PNG = b"\x89PNG\r\n\x1a\nfake"
+
+    def _client(self, file_path):
+        import pandas as pd
+        client = MagicMock()
+        client.auth.hostname = "https://foundry.example.com"
+        client.auth.get_headers.return_value = {"Authorization": "Bearer via_mcp_test-value"}
+        client.reports.get_all_files.return_value = pd.DataFrame(
+            [{"file_path": file_path,
+              "routePath": f"/report-resources/{self.UUID}/pubweb/{file_path}"}]
+        )
+        return client
+
+    def _preview(self, status=200, headers=None, json_body=None, body=None):
+        response = MagicMock()
+        response.status_code = status
+        body = self.PNG if body is None and status == 200 else (body or b"")
+        response.iter_content.side_effect = lambda chunk_size=None: iter([body])
+        merged = {"Content-Type": "image/png"} if status == 200 else {}
+        merged.update(headers or {})
+        response.headers = merged
+        response.json.return_value = json_body or {}
+        return response
+
+    def _body_response(self):
+        response = MagicMock()
+        response.status_code = 200
+        response.iter_content.return_value = iter([b"a,b\n1,2\n"])
+        return response
+
+    def _run(self, client, file_path, preview, **kwargs):
+        with patch.object(server, "get_client", return_value=client), \
+                patch.object(server.requests, "post", return_value=preview) as mock_post, \
+                patch.object(server.requests, "get", return_value=self._body_response()) as mock_get:
+            result = server.download_file(report_id="77", file_path=file_path, **kwargs)
+        return result, mock_post, mock_get
+
+    def test_png_auto_returns_json_and_image(self):
+        client = self._client("figs/plot.png")
+        preview = self._preview(headers={"X-Preview-Source-Type": "png"})
+        result, mock_post, mock_get = self._run(client, "figs/plot.png", preview)
+
+        assert isinstance(result, list) and len(result) == 2
+        info = json.loads(result[0])
+        assert info["success"] is True
+        assert info["delivery"] == "image"
+        assert info["file_name"] == "plot.png"
+        assert info["source_type"] == "png"
+        assert isinstance(result[1], server.Image)
+        assert result[1].data == self.PNG
+        assert mock_post.call_args.args[0] == "https://foundry.example.com/api/v1/run/77/preview-image"
+        assert mock_post.call_args.kwargs["json"] == {
+            "attemptUuid": self.UUID, "filePath": "figs/plot.png", "page": 1}
+        assert mock_post.call_args.kwargs["headers"]["Authorization"] == "Bearer via_mcp_test-value"
+        mock_get.assert_not_called()
+        assert "report-resources" not in result[0]
+
+    def test_pdf_page_two_reports_page_count(self):
+        client = self._client("rep/report.PDF")
+        preview = self._preview(headers={
+            "X-Preview-Source-Type": "pdf", "X-Preview-Page": "2", "X-Preview-Page-Count": "5"})
+        result, mock_post, _ = self._run(client, "rep/report.PDF", preview, page=2)
+
+        info = json.loads(result[0])
+        assert mock_post.call_args.kwargs["json"]["page"] == 2
+        assert info["source_type"] == "pdf"
+        assert info["page"] == 2
+        assert info["page_count"] == 5
+        assert "page=" in info["message"]
+
+    def test_404_in_auto_falls_back_to_inline(self):
+        client = self._client("figs/plot.png")
+        result, _, mock_get = self._run(client, "figs/plot.png", self._preview(status=404))
+
+        assert json.loads(result)["delivery"] == "inline"
+        mock_get.assert_called_once()
+
+    def test_405_in_auto_falls_back_to_inline(self):
+        client = self._client("figs/plot.png")
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(status=405))
+        assert json.loads(result)["delivery"] == "inline"
+
+    def test_415_and_413_in_auto_fall_back(self):
+        for status in (415, 413):
+            client = self._client("figs/plot.png")
+            result, _, _ = self._run(client, "figs/plot.png", self._preview(status=status))
+            assert json.loads(result)["delivery"] == "inline"
+
+    def test_404_in_image_mode_is_an_error(self):
+        client = self._client("figs/plot.png")
+        result, _, mock_get = self._run(client, "figs/plot.png", self._preview(status=404), delivery="image")
+        assert "error" in json.loads(result)
+        assert "report-resources" not in result
+        mock_get.assert_not_called()
+
+    def test_422_is_an_error_with_page_count(self):
+        client = self._client("rep/report.pdf")
+        preview = self._preview(status=422, json_body={"message": "page out of range", "pageCount": 3})
+        result, _, _ = self._run(client, "rep/report.pdf", preview, page=9)
+
+        info = json.loads(result)
+        assert "error" in info
+        assert info["page_count"] == 3
+
+    def test_image_mode_on_csv_names_supported_types(self):
+        client = self._client("out/table.csv")
+        result, mock_post, _ = self._run(client, "out/table.csv", self._preview(), delivery="image")
+
+        error = json.loads(result)["error"]
+        assert ".png" in error and ".pdf" in error
+        mock_post.assert_not_called()
+
+    def test_delivery_url_on_png_still_returns_link(self):
+        client = self._client("figs/plot.png")
+        client.call.return_value = {"path": "/api/v1/report-download/v1.abc.def",
+                                    "expiresAt": "2026-10-17T12:15:00Z"}
+        result, mock_post, _ = self._run(client, "figs/plot.png", self._preview(), delivery="url")
+
+        assert json.loads(result)["delivery"] == "url"
+        mock_post.assert_not_called()
+
+    def test_delivery_inline_on_png_stays_inline(self):
+        client = self._client("figs/plot.png")
+        result, mock_post, _ = self._run(client, "figs/plot.png", self._preview(), delivery="inline")
+
+        assert json.loads(result)["delivery"] == "inline"
+        mock_post.assert_not_called()
+
+    def test_non_image_auto_is_unchanged(self):
+        client = self._client("out/table.csv")
+        result, mock_post, _ = self._run(client, "out/table.csv", self._preview())
+
+        assert json.loads(result)["delivery"] == "inline"
+        mock_post.assert_not_called()
+
+    def test_blocked_hint_mentions_image_delivery(self):
+        assert 'delivery="image"' in server._download_blocked_hint("foundry.example.com")
+
+    def test_streams_and_closes_the_preview_response(self):
+        client = self._client("figs/plot.png")
+        preview = self._preview()
+        _, mock_post, _ = self._run(client, "figs/plot.png", preview)
+        assert mock_post.call_args.kwargs["stream"] is True
+        preview.close.assert_called()
+
+    def test_non_png_content_type_falls_back_in_auto_and_errors_in_image(self):
+        client = self._client("figs/plot.png")
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(headers={"Content-Type": "text/html"}))
+        assert json.loads(result)["delivery"] == "inline"
+        result, _, _ = self._run(client, "figs/plot.png",
+                                 self._preview(headers={"Content-Type": "text/html"}), delivery="image")
+        assert "error" in json.loads(result)
+
+    def test_body_without_png_signature_is_rejected(self):
+        client = self._client("figs/plot.png")
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(body=b"<html>"))
+        assert json.loads(result)["delivery"] == "inline"
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(body=b"<html>"), delivery="image")
+        assert "error" in json.loads(result)
+
+    def test_oversized_preview_body_is_rejected(self):
+        big = self.PNG + b"x" * (1024 * 1024)
+        client = self._client("figs/plot.png")
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(body=big))
+        assert json.loads(result)["delivery"] == "inline"
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(body=big), delivery="image")
+        assert "error" in json.loads(result)
+
+    def test_422_without_page_count_is_generic(self):
+        client = self._client("figs/plot.png")
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(status=422, json_body={"message": "bad"}))
+        error = json.loads(result)["error"]
+        assert "out of range" not in error
+        assert "could not render" in error
+
+    def test_5xx_in_auto_falls_back_and_errors_in_image(self):
+        for status in (500, 502, 503):
+            client = self._client("figs/plot.png")
+            result, _, _ = self._run(client, "figs/plot.png", self._preview(status=status))
+            assert json.loads(result)["delivery"] == "inline"
+        client = self._client("figs/plot.png")
+        result, _, _ = self._run(client, "figs/plot.png", self._preview(status=500), delivery="image")
+        assert "error" in json.loads(result)
+
+    def test_bad_page_values_are_rejected_for_images(self):
+        for bad in (True, 2.9, "2", None, 0, -1):
+            client = self._client("rep/report.pdf")
+            result, mock_post, _ = self._run(client, "rep/report.pdf", self._preview(), page=bad)
+            assert "error" in json.loads(result), bad
+            mock_post.assert_not_called()
+
+    def test_page_is_not_validated_for_non_image_files(self):
+        client = self._client("out/table.csv")
+        result, _, _ = self._run(client, "out/table.csv", self._preview(), page="junk")
+        assert json.loads(result)["delivery"] == "inline"

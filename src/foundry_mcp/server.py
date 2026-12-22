@@ -90,7 +90,7 @@ WDL_INLINE_MAX_CHARS = 96000
 
 # How download_file may hand a file back. "auto" keeps the size based choice,
 # "url" always mints a link, "inline" only ever returns the bytes.
-DOWNLOAD_DELIVERY_MODES = ("auto", "url", "inline")
+DOWNLOAD_DELIVERY_MODES = ("auto", "url", "inline", "image")
 
 
 class CredentialsMiddleware:
@@ -459,6 +459,8 @@ def _download_blocked_hint(host: str) -> str:
         f"rejected, host not allowed), its network allowlist does not include {host}. "
         "Do not retry and do not ask for the file inline. Tell the user to open "
         + _ALLOWLIST_STEPS.format(host=host) + ". "
+        "An image (.png, .jpg, .jpeg) or a PDF can be viewed without the sandbox: call "
+        'download_file(delivery="image") and the server renders it into the conversation. '
         "Until then, if the file is a table (.csv, .tsv, .txt, or gzipped), read it "
         "in the conversation a page at a time with load_file (offset, limit, columns), "
         "calling again with offset=next_offset while has_more is true. load_file "
@@ -580,11 +582,143 @@ def _signed_download_link(via_client, report_id, file_path, route_path, limit_by
     return json.dumps(answer, indent=2)
 
 
+_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".pdf")
+_PREVIEW_MAX_BYTES = 1024 * 1024  # the server sends at most 1MB
+_IMAGE_SUPPORTED_TEXT = ".png, .jpg, .jpeg and .pdf"
+
+
+def _preview_image(via_client, report_id, file_path, route_path, page, file_name, strict):
+    """Ask the server to render one image or PDF page, and format the answer.
+
+    Returns [json text, Image] on success, a JSON error string when the server
+    refuses in a way that is final, or None when the caller should carry on with
+    the usual delivery (strict is False and the server cannot render this file).
+    Never echoes the plain report resource URL.
+    """
+    match = _ROUTE_PATH_ATTEMPT.match(str(route_path))
+    if not match:
+        if not strict:
+            return None
+        return json.dumps({
+            "error": "Could not determine the run attempt for this file, so it cannot be rendered as an image.",
+            "hint": "The report data may be incomplete"
+        }, indent=2)
+    try:
+        response = requests.post(
+            via_client.auth.hostname + f"/api/v1/run/{report_id}/preview-image",
+            headers=via_client.auth.get_headers(),
+            json={"attemptUuid": match.group(1), "filePath": file_path, "page": page},
+            timeout=(20, 120),
+            stream=True,
+        )
+    except Exception as e:
+        logger.error(f"Image preview failed: {type(e).__name__}")
+        if not strict:
+            return None
+        return json.dumps({
+            "error": f"Could not reach the server to render the image ({type(e).__name__})"
+        }, indent=2)
+
+    try:
+        return _preview_answer(response, page, file_name, strict)
+    finally:
+        response.close()
+
+
+def _preview_answer(response, page, file_name, strict):
+    """Turn the server's preview response into the tool answer (see _preview_image)."""
+    status = response.status_code
+    if status == 200:
+        headers = response.headers or {}
+        content_type = str(headers.get("Content-Type", "")).split(";")[0].strip().lower()
+        data = bytearray()
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            data.extend(chunk)
+            if len(data) > _PREVIEW_MAX_BYTES:
+                break
+        if content_type != "image/png" or len(data) > _PREVIEW_MAX_BYTES or not bytes(data).startswith(b"\x89PNG"):
+            if not strict:
+                return None
+            return json.dumps({
+                "error": "The server did not return a valid PNG image for this file.",
+                "hint": "Call download_file with delivery='url' to get a download link instead.",
+            }, indent=2)
+        answer = {
+            "success": True,
+            "delivery": "image",
+            "file_name": file_name,
+        }
+        source_type = headers.get("X-Preview-Source-Type")
+        if source_type:
+            answer["source_type"] = source_type
+        page_count = None
+        for header, key in (("X-Preview-Page", "page"), ("X-Preview-Page-Count", "page_count")):
+            raw = headers.get(header)
+            try:
+                answer[key] = int(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                answer[key] = None
+            if answer[key] is None:
+                del answer[key]
+        if "page" not in answer and source_type == "pdf":
+            answer["page"] = page
+        page_count = answer.get("page_count")
+        message = "The image is attached below."
+        if source_type == "pdf" or page_count:
+            message += " Call download_file again with page=N to see another page of this PDF."
+        answer["message"] = message
+        return [json.dumps(answer, indent=2), Image(data=bytes(data), format="png")]
+
+    if status == 422:
+        page_count = None
+        try:
+            body = response.json()
+            if isinstance(body, dict):
+                page_count = body.get("pageCount")
+        except Exception:
+            pass
+        if page_count is None:
+            return json.dumps({
+                "error": "The server could not render this file as an image.",
+                "status_code": 422,
+                "hint": "Call download_file with delivery='url' to get a download link instead.",
+            }, indent=2)
+        return json.dumps({
+            "error": f"Page {page} is out of range for this PDF.",
+            "page_count": page_count,
+            "hint": f"Pass page between 1 and {page_count}.",
+        }, indent=2)
+
+    if not strict and (status in (404, 405, 413, 415) or status >= 500):
+        return None
+
+    reasons = {
+        404: "The server did not render this file. It may not support image previews, or the file cannot be found.",
+        405: "This server does not support image previews.",
+        413: "The file is too large to render as an image (over 50MB).",
+        415: "The server cannot render this file type as an image.",
+    }
+    return json.dumps({
+        "error": reasons.get(status, f"The server could not render the image (HTTP {status})."),
+        "status_code": status,
+        "hint": "Call download_file with delivery='url' to get a download link instead.",
+    }, indent=2)
+
+
 @_tool()
-def download_file(report_id: str, file_path: str, delivery: str = "auto") -> str:
+def download_file(report_id: str, file_path: str, delivery: str = "auto", page: int = 1):
     """
     Download a file from a report.
-    By default (delivery="auto") a file up to 48KB comes back inline as
+
+    To look at a figure or a PDF, call download_file and view the attached
+    image. For a .png, .jpg, .jpeg or .pdf file, delivery="auto" (and
+    delivery="image") has the server render it and returns it as image
+    content, so no code sandbox is needed. A PDF shows one page at a time:
+    pass page=N (1 based) for another page; the answer gives page_count. If
+    the server cannot render the file (an older server, or a file over 50MB),
+    auto continues as described next.
+
+    By default (delivery="auto") any other file up to 48KB comes back inline as
     base64 ("delivery": "inline") and a larger file comes back as a link
     ("delivery": "url") with a ready curl command.
 
@@ -610,11 +744,17 @@ def download_file(report_id: str, file_path: str, delivery: str = "auto") -> str
     Args:
         report_id: The ID of the report containing the file.
         file_path: The path of the file within the report (from list_files output).
-        delivery: "auto" (default; inline up to 48KB, a link above), "url"
-            (always a link, best for a code sandbox), or "inline" (always the
-            bytes, refused above 5MB).
+        delivery: "auto" (default; an image or PDF page as image content,
+            otherwise inline up to 48KB and a link above), "url" (always a
+            link, best for a code sandbox), "inline" (always the bytes,
+            refused above 5MB), or "image" (.png, .jpg, .jpeg or .pdf only,
+            an error when the server cannot render it).
+        page: Which PDF page to render as an image, starting at 1. Ignored
+            for other files.
 
     Returns:
+        Image: a list of a JSON text (delivery "image", file_name,
+        source_type, page and page_count for a PDF, message) and the image.
         Inline: JSON with file_name, file_content_base64, and file_size.
         The client should decode the base64 content and save to disk.
         Link: JSON with action ("fetch_in_sandbox"), file_name, file_size
@@ -639,6 +779,14 @@ def download_file(report_id: str, file_path: str, delivery: str = "auto") -> str
                 + ", ".join(f"'{m}'" for m in DOWNLOAD_DELIVERY_MODES) + "."
             )
         }, indent=2)
+    is_image = os.path.basename(str(file_path)).lower().endswith(_IMAGE_EXTENSIONS)
+    if mode == "image" and not is_image:
+        return json.dumps({
+            "error": f"delivery='image' supports only {_IMAGE_SUPPORTED_TEXT} files.",
+            "hint": "Use delivery='auto', 'url' or 'inline' for other files."
+        }, indent=2)
+    if is_image and (isinstance(page, bool) or not isinstance(page, int) or page < 1):
+        return json.dumps({"error": "page must be a whole number, 1 or greater."}, indent=2)
     if mode == "inline":
         limit_bytes = INLINE_DOWNLOAD_MAX_BYTES
     else:
@@ -685,9 +833,18 @@ def download_file(report_id: str, file_path: str, delivery: str = "auto") -> str
                 requested=True, file_size=listed_size,
             )
 
+        file_name = os.path.basename(file_path)
+
+        if is_image and mode in ("auto", "image"):
+            rendered = _preview_image(
+                via_client, report_id, file_path, route_path, page, file_name,
+                strict=(mode == "image"),
+            )
+            if rendered is not None:
+                return rendered
+
         # Build the file URL
         file_url = via_client.auth.hostname + route_path
-        file_name = os.path.basename(file_path)
 
         # Stream the body so a large file is never read whole into memory.
         # Timeout: (connect_timeout, read_timeout) in seconds
