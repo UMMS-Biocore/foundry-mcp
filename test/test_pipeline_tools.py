@@ -140,6 +140,20 @@ def _client(processes=PROCESSES, details=None, created=None, revisions=None, mod
     return client
 
 
+@pytest.fixture(autouse=True)
+def _saves_go_through_the_mocked_call():
+    """
+    create_pipeline sends its save as a keyed request (see test_idempotent_saves),
+    not through the SDK's `call`. Here the save is forwarded to the mocked
+    `call`, so these tests keep checking what is saved, not how it is sent.
+    """
+    def forward(via_client, method, endpoint, data=None, **_):
+        return 200, via_client.call(method=method, endpoint=endpoint, data=data)
+
+    with patch.object(server, "request_json", side_effect=forward):
+        yield
+
+
 def _run(tool, client, **kwargs):
     with patch.object(server, "get_client", return_value=client):
         return json.loads(tool(**kwargs))

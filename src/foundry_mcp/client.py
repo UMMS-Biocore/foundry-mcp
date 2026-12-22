@@ -104,6 +104,12 @@ def get_client() -> ViaFoundryClient:
 _RETRYABLE_STATUSES = frozenset({502, 504})
 _REQUEST_TIMEOUT_SECONDS = 60
 
+# A save sent with this header is deduplicated by the server. While the first
+# attempt is still running, a repeat of it is refused with a 409 that says so.
+SAVE_KEY_HEADER = "Idempotency-Key"
+_SAVE_STILL_RUNNING_PHRASE = "still being saved"
+_SAVE_BUSY_WAIT_SECONDS = 2
+
 # The request may have reached the server and the answer was lost. Retried.
 _TRANSPORT_ERRORS = (
     requests.ConnectionError,
@@ -147,6 +153,7 @@ def request_json(
     headers: Optional[Dict[str, str]] = None,
     retry: bool = False,
     attempts: int = 3,
+    deadline_seconds: Optional[float] = None,
 ) -> Tuple[int, Any]:
     """
     Send one logical request and return (HTTP status, parsed body).
@@ -168,7 +175,8 @@ def request_json(
     could not be decoded, too many redirects), which is never retried.
     """
     answer = send_request(via_client, method, endpoint, params=params, data=data,
-                          headers=headers, retry=retry, attempts=attempts)
+                          headers=headers, retry=retry, attempts=attempts,
+                          deadline_seconds=deadline_seconds)
     return answer.status, answer.body
 
 
@@ -194,12 +202,21 @@ def send_request(
     headers: Optional[Dict[str, str]] = None,
     retry: bool = False,
     attempts: int = 3,
+    deadline_seconds: Optional[float] = None,
 ) -> Answer:
     """
     `request_json`, also saying whether an earlier attempt was lost. A caller
     whose write must never be reported as refused when it may have landed
     (a job submit) reads `earlier_attempt_lost`.
+
+    With `deadline_seconds`, no retry starts when its wait would end after that
+    many seconds from now: the last answer (or transport error) is the result.
     """
+    deadline = None if deadline_seconds is None else time.monotonic() + deadline_seconds
+
+    def can_wait(seconds: float) -> bool:
+        return deadline is None or time.monotonic() + seconds <= deadline
+
     url = f"{via_client.auth.hostname}{endpoint}"
     merged = dict(via_client.auth.get_headers() or {})
     if headers:
@@ -209,6 +226,7 @@ def send_request(
 
     tries = attempts if retry else 1
     response = None
+    busy_retries = 0
     for attempt in range(1, tries + 1):
         try:
             response = requests.request(
@@ -226,7 +244,7 @@ def send_request(
                 may_have_arrived=True,
             ) from e
         except _TRANSPORT_ERRORS as e:
-            if attempt == tries:
+            if attempt == tries or not can_wait(0.5 * attempt):
                 raise RequestFailed(
                     "connection_failed",
                     f"Foundry Connect could not be reached ({type(e).__name__}).",
@@ -244,9 +262,17 @@ def send_request(
                 f"Foundry Connect's answer could not be read ({type(e).__name__}).",
                 may_have_arrived=True,
             ) from e
-        if response.status_code in _RETRYABLE_STATUSES and attempt < tries:
+        if response.status_code in _RETRYABLE_STATUSES and attempt < tries and can_wait(0.5 * attempt):
             logger.warning(f"{method} {endpoint} attempt {attempt} answered {response.status_code}, retrying")
             time.sleep(0.5 * attempt)
+            continue
+        if (attempt < tries and _save_still_running(response, headers)
+                and can_wait(_SAVE_BUSY_WAIT_SECONDS * attempt)):
+            # The first attempt of this keyed save has not finished. Its answer
+            # was not lost, so this retry is not counted as a lost attempt.
+            logger.warning(f"{method} {endpoint} attempt {attempt}: the save is still running, retrying")
+            time.sleep(_SAVE_BUSY_WAIT_SECONDS * attempt)
+            busy_retries += 1
             continue
         break
 
@@ -258,8 +284,24 @@ def send_request(
     except ValueError:
         logger.warning(f"{method} {endpoint} answered {response.status_code} with a body that is not JSON")
         body = None
-    # Every attempt before the last one was retried because its answer was lost.
-    return Answer(response.status_code, body, earlier_attempt_lost=attempt > 1)
+    # Every attempt before the last one was retried because its answer was lost,
+    # except those a keyed save was told were still running.
+    return Answer(response.status_code, body, earlier_attempt_lost=attempt - busy_retries > 1)
+
+
+def _save_still_running(response, headers: Optional[Dict[str, str]]) -> bool:
+    """
+    True for the 409 the server gives a keyed save repeated while its first
+    attempt is still running. Only a call that sent an `Idempotency-Key`
+    counts, and only that exact refusal, so any other 409 is never retried.
+    """
+    if response.status_code != 409 or not headers or SAVE_KEY_HEADER not in headers:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and _SAVE_STILL_RUNNING_PHRASE in str(body.get("message", ""))
 
 
 def _check_address(method: str, url: str, params: Optional[Dict]) -> None:
