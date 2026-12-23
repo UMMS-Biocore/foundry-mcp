@@ -60,9 +60,15 @@ class SkillWriteRefused(SkillRefused):
         steps = self._steps()
         tree = self.details.get("treeUuid") if isinstance(self.details, dict) else None
         if self.private_create and isinstance(tree, str) and tree:
-            # The private tree is settled by now: a retry goes to it by name.
-            return [f"Your private tree is {tree}. Call skill_create again with tree_uuid {tree} and change_id "
-                    f"{self.change_id}, once what was refused is dealt with."] + steps
+            # The private tree is settled by now: a retry goes to it by name. Only a change whose outcome is
+            # unknown keeps its id. A plain refusal is dealt with first, and the next try is a new change.
+            if self.unknown:
+                head = (f"Your private tree is {tree}. Call skill_create again with tree_uuid {tree} and change_id "
+                        f"{self.change_id}.")
+            else:
+                head = (f"Your private tree is {tree}. Once what was refused is dealt with, call skill_create with "
+                        f"tree_uuid {tree} and no change_id.")
+            return [head] + steps
         return steps
 
     def _tree_required_steps(self) -> list:
@@ -81,9 +87,6 @@ class SkillWriteRefused(SkillRefused):
                 return ["Someone changed the tree since you read it. Read it again with skills_catalog, merge your "
                         "change into what is there now, then call skill_tree_update with the new head_commit as "
                         "base_commit and no change_id."]
-            if self.reason == "slug_permanent":
-                return ["The slug of a tree is permanent. Change the title instead, or make a new tree with "
-                        "skill_tree_create."]
         if self.unknown and self.status is not None and (400 <= self.status < 500
                                                          or self.reason in _BEFORE_LOOKUP_REASONS):
             return [f"An earlier try of this change may have been made. Look with {self._look()} first. If it was not, "

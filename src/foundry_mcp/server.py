@@ -4468,7 +4468,7 @@ def skill_tree_update(tree_uuid: str, base_commit: str, title: str = "", descrip
     Pass the head_commit that skills_catalog (or skills_browse) answered for
     the tree as base_commit: when the tree changed since, the update is refused
     with reason conflict, and you read, merge and try again. Only the fields
-    you pass change. Tags replace the current tags; an empty list clears them.
+    you pass change. A blank title or description is ignored (a description cannot be cleared). Tags replace the current tags; an empty list clears them.
 
     Every call gets a change_id, returned with the answer. If the answer was
     lost, call again with the same arguments and that change_id: the change is

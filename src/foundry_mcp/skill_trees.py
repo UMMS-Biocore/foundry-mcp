@@ -11,7 +11,7 @@ refused. The slug of a tree is permanent and is not a parameter of any tool.
 import re
 
 from .client import RequestFailed, send_request
-from .skill_writes import _base_commit, _change_id, _text, _write
+from .skill_writes import _change_id, _text, _write
 from .skills import SKILLS_ENDPOINT, SkillRefused, _uuid, refusal_parts
 from .utils import envelope
 
@@ -41,6 +41,17 @@ def _call(client, method: str, endpoint: str, params: dict = None, body: dict = 
     raise SkillRefused(answer.status, reason, details, message)
 
 
+class _RestoreRefused(SkillRefused):
+    """A restore that found nothing to restore, or whose answer was lost."""
+
+    def __init__(self, cause: SkillRefused):
+        super().__init__(cause.status, cause.reason, cause.details, cause.message)
+
+    def next_steps(self) -> list:
+        return ["The tree may already be back, or this account may not manage it. Check skill_tree_deleted_list: "
+                "a tree not listed there is not deleted, and skills_catalog shows whether it is back."]
+
+
 def _tree_row(t: dict) -> dict:
     return {
         "uuid": t.get("uuid"),
@@ -65,7 +76,7 @@ def _owner(kind, owner_id) -> dict:
         return {"kind": "public"}
     if kind == "organization":
         return {"kind": kind, "organizationId": _uuid(text, "owner_id")}
-    if not text.isdigit() or int(text) < 1:
+    if not (text.isascii() and text.isdigit()) or int(text) < 1:
         raise ValueError("owner_id must be the id skill_owners_list answered for that owner.")
     return {"kind": kind, "groupId": int(text)} if kind == "group" else {"kind": kind, "userId": int(text)}
 
@@ -103,10 +114,11 @@ def skill_tree_create(client, owner_kind, owner_id, slug, title, description="",
     if not _SLUG.fullmatch(slug):
         raise ValueError("slug must be 1 to 64 lower case letters, digits and '-'. It can never be changed.")
     body = {"owner": owner, "slug": slug, "title": _title(title, True)}
-    if _description(description):
-        body["description"] = _description(description)
-    if _tags(tags) is not None:
-        body["tags"] = tags
+    new_description, new_tags = _description(description), _tags(tags)
+    if new_description:
+        body["description"] = new_description
+    if new_tags is not None:
+        body["tags"] = new_tags
     # Not repeated on a lost answer: a second try would meet the first one's slug.
     tree = _tree_row(_call(client, "POST", f"{SKILLS_ENDPOINT}/trees", body=body))
     return envelope(
@@ -120,14 +132,15 @@ def skill_tree_update(client, tree_uuid, base_commit, title="", description="", 
     if not (isinstance(base_commit, str) and re.fullmatch(r"[0-9a-f]{40}", base_commit.strip())):
         raise ValueError("base_commit must be the head_commit skills_catalog (or skills_browse) answered for the "
                          "tree. Read it first, so the change is made on the tree as it is now.")
-    base_commit = _base_commit(base_commit, required=True)
+    base_commit = base_commit.strip()
     fields = {}
-    if _title(title, False):
-        fields["title"] = _title(title, False)
-    if _description(description):
-        fields["description"] = _description(description)
-    if _tags(tags) is not None:
-        fields["tags"] = tags
+    new_title, new_description, new_tags = _title(title, False), _description(description), _tags(tags)
+    if new_title:
+        fields["title"] = new_title
+    if new_description:
+        fields["description"] = new_description
+    if new_tags is not None:
+        fields["tags"] = new_tags
     if not fields:
         raise ValueError("Pass at least one of title, description or tags to change. The slug is permanent.")
     retrying = bool(_text(change_id))
@@ -152,8 +165,13 @@ def skill_tree_delete(client, tree_uuid) -> dict:
 
 def skill_tree_restore(client, tree_uuid) -> dict:
     tree_uuid = _uuid(tree_uuid, "tree_uuid")
-    # Safe to repeat: restoring a tree twice leaves it restored.
-    tree = _tree_row(_call(client, "POST", f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/restore", retry=True))
+    # Not repeated on a lost answer: a tree that is already back answers 404.
+    try:
+        tree = _tree_row(_call(client, "POST", f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/restore"))
+    except SkillRefused as e:
+        if e.status == 404 or e.status is None:
+            raise _RestoreRefused(e) from e
+        raise
     return envelope(summary=f"Restored the skill tree {tree['title']}.", data=tree,
                     next_steps=["Call skills_catalog to see it and its head_commit."])
 

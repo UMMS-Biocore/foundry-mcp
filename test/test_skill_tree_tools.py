@@ -136,10 +136,6 @@ class TestTreeUpdate:
             skill_trees.skill_tree_update(MagicMock(), TREE, HEAD, slug="x")
         assert "slug" not in server.skill_tree_update.__code__.co_varnames[:server.skill_tree_update.__code__.co_argcount]
 
-    def test_slug_permanent_is_explained(self):
-        out, _ = self._update(_refused(422, "slug_permanent"))
-        assert out["reason"] == "slug_permanent" and "permanent" in " ".join(out["next_steps"])
-
     def test_tree_update_lost_answer_keeps_the_change_id(self):
         lost = RequestFailed("connection_failed", "Foundry Connect could not be reached (ConnectTimeout).", True)
         out, sent = self._update(lost)
@@ -168,6 +164,12 @@ class TestTreeDeleteRestoreList:
                          tree_uuid=TREE)
         assert sent == [("POST", f"{ONE}/restore", None, None)]
         assert out["data"]["uuid"] == TREE
+
+    def test_a_restore_is_sent_once_and_a_404_says_to_check_the_lists(self):
+        out, sent = _run(server.skill_tree_restore, {("POST", f"{ONE}/restore"): _refused(404, "not_found")},
+                         tree_uuid=TREE)
+        assert len(sent) == 1 and "skill_tree_deleted_list" in out["next_steps"][0]
+        assert "skills_catalog" in out["next_steps"][0]
 
     def test_delete_of_an_unmanaged_tree_is_a_refusal(self):
         out, _ = _run(server.skill_tree_delete, {("DELETE", ONE): _refused(404, "not_found")}, tree_uuid=TREE)
@@ -249,8 +251,19 @@ class TestCreateWithoutATree:
         out, sent = self._create(_refused(422, "invalid_skill", {"issues": issues, "treeUuid": TREE}))
         change_id = sent[0][3]["changeId"]
         first = out["next_steps"][0]
-        assert TREE in first and "tree_uuid" in first and change_id in first and "skill_create" in first
+        assert TREE in first and "tree_uuid" in first and "no change_id" in first and change_id not in first
         assert "A description is needed." in " ".join(out["next_steps"][1:])
+
+    def test_a_conflict_on_the_private_route_does_not_contradict_itself(self):
+        out, _ = self._create(_refused(409, "conflict", {"treeUuid": TREE}))
+        text = " ".join(out["next_steps"])
+        assert "no change_id" in out["next_steps"][0] and "same" not in text
+
+    def test_an_unknown_outcome_keeps_the_change_id(self):
+        out, sent = self._create(_refused(409, "write_uncertain", {"treeUuid": TREE}))
+        change_id = sent[0][3]["changeId"]
+        assert TREE in out["next_steps"][0] and change_id in out["next_steps"][0]
+        assert "no change_id" not in out["next_steps"][0]
 
     def test_tree_required_lists_the_trees(self):
         trees = [{"uuid": TREE, "title": "My skills"}, {"uuid": OTHER, "title": "Scratch"}]
