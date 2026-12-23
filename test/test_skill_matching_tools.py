@@ -285,19 +285,34 @@ class TestTreeEditors:
         assert [(m, e) for m, e, *_ in sent] == [("GET", EDITOR_CANDIDATES), ("PUT", f"{EDITORS}/7")]
         assert sent[0][2] == {"q": "ada@example.org"}
         assert sent[1][3] is None and sent[1][4] is True
-        assert out["data"] == {"tree_uuid": TREE, "user_id": 7, "name": "Ada Byron", "email": "ada@example.org"}
+        assert out["data"] == {"tree_uuid": TREE, "user_id": 7, "name": "Ada Byron", "email": "ada@example.org",
+                               "changed": True}
         assert out["summary"] == "Ada Byron (ada@example.org) is now an editor of this tree."
         steps = " ".join(out["next_steps"])
         assert "never decides what the members" in steps and "skill_editors_list" in steps
 
     def test_editor_add_with_no_match_says_people_are_named_among_the_owners_members(self):
-        out, sent = _run(server.skill_editor_add, {("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False)},
-                         tree_uuid=TREE, email="nobody@example.org")
-        assert len(sent) == 1
+        routes = {("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False), ("GET", EDITORS): Answer(200, {"editors": []}, False)}
+        out, sent = _run(server.skill_editor_add, routes, tree_uuid=TREE, email="nobody@example.org")
+        assert [m for m, *_ in sent] == ["GET", "GET"]
         assert out["error"] == ("No member of the tree's owner with the email nobody@example.org can be added. "
-                                "Editors are named among the owner's members, and someone who is already an "
-                                "editor is not offered again. skill_editors_list shows the current editors and "
-                                "skill_editor_candidates searches the members.")
+                                "Editors are named among the owner's members. skill_editors_list shows the "
+                                "current editors and skill_editor_candidates searches the members.")
+
+    def test_a_full_candidate_list_says_a_match_may_be_hidden(self):
+        full = {"candidates": [{"userId": 100 + i, "name": f"P{i}", "email": f"p{i}@example.org"} for i in range(20)]}
+        routes = {("GET", EDITOR_CANDIDATES): Answer(200, full, False), ("GET", EDITORS): Answer(200, {"editors": []}, False)}
+        out, _ = _run(server.skill_editor_add, routes, tree_uuid=TREE, email="nobody@example.org")
+        assert out["error"].endswith("This search lists at most 20 members, so a match may be hidden: ask the user "
+                                     "for the email exactly as it is spelled.")
+
+    def test_a_repeated_editor_add_after_a_lost_answer_is_a_success(self):
+        holders = {"editors": [_person(7, "Ada Byron", "ada@example.org")]}
+        routes = {("GET", EDITOR_CANDIDATES): Answer(200, {"candidates": []}, False), ("GET", EDITORS): Answer(200, holders, False)}
+        out, sent = _run(server.skill_editor_add, routes, tree_uuid=TREE, email="ada@example.org")
+        assert "error" not in out and [m for m, *_ in sent] == ["GET", "GET"]
+        assert out["summary"] == "Ada Byron (ada@example.org) already is an editor of this tree. Nothing changed."
+        assert out["data"]["changed"] is False and out["data"]["user_id"] == 7
 
     def test_editor_add_with_two_matches_lists_them_and_sends_nothing(self):
         twice = {"candidates": [{"userId": 7, "name": "Ada Byron", "email": "ada@example.org"},
@@ -324,12 +339,20 @@ class TestTreeEditors:
         assert out["summary"] == "Adam Smith (adam@example.org) is no longer an editor of this tree."
         assert out["data"]["user_id"] == 8
 
-    def test_editor_remove_of_someone_who_is_not_an_editor_sends_nothing(self):
-        out, sent = _run(server.skill_editor_remove, {("GET", EDITORS): Answer(200, {"editors": []}, False)},
-                         tree_uuid=TREE, email="ada@example.org")
-        assert len(sent) == 1
-        assert out["error"] == ("ada@example.org is not an editor of this tree, so there is nothing to remove. "
-                                "skill_editors_list shows the editors.")
+    def test_a_repeated_editor_remove_after_a_lost_answer_is_a_success(self):
+        routes = {("GET", EDITORS): Answer(200, {"editors": []}, False),
+                  ("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False)}
+        out, sent = _run(server.skill_editor_remove, routes, tree_uuid=TREE, email="ada@example.org")
+        assert [m for m, *_ in sent] == ["GET", "GET"]
+        assert out["summary"] == "Ada Byron (ada@example.org) is not an editor of this tree, so there is nothing to remove."
+        assert out["data"]["changed"] is False
+
+    def test_editor_remove_of_an_email_nobody_has_stays_an_error(self):
+        routes = {("GET", EDITORS): Answer(200, {"editors": []}, False),
+                  ("GET", EDITOR_CANDIDATES): Answer(200, {"candidates": []}, False)}
+        out, _ = _run(server.skill_editor_remove, routes, tree_uuid=TREE, email="nobody@example.org")
+        assert out["error"] == ("No editor and no member of the tree's owner has the email nobody@example.org, so "
+                                "there is nothing to remove. skill_editors_list shows the editors.")
 
     @pytest.mark.parametrize("tool,args", [("skill_editors_list", {}), ("skill_editor_candidates", {}),
                                            ("skill_editor_add", {"email": "ada@example.org"}),
@@ -397,24 +420,49 @@ class TestScopeManagers:
         assert out["summary"] == f"Ada Byron (ada@example.org) no longer sets skill inclusion for this {kind}."
 
     def test_scope_manager_add_with_no_match_names_the_members_rule(self):
-        out, sent = _run(server.skill_scope_manager_add, {("GET", GROUP_CANDIDATES): Answer(200, MEMBERS, False)},
-                         scope_kind="group", scope_id="4", email="nobody@example.org")
-        assert len(sent) == 1
+        routes = {("GET", GROUP_CANDIDATES): Answer(200, MEMBERS, False),
+                  ("GET", GROUP_MANAGERS): Answer(200, {"managers": []}, False)}
+        out, _ = _run(server.skill_scope_manager_add, routes, scope_kind="group", scope_id="4",
+                      email="nobody@example.org")
         assert out["error"] == ("No member of this group with the email nobody@example.org can be made a "
-                                "delegate. Delegates are named among the members, and someone who already is "
-                                "one is not offered again. skill_scope_managers_list shows the current delegates.")
+                                "delegate. Delegates are named among the members. skill_scope_managers_list shows "
+                                "the current delegates.")
 
-    def test_scope_manager_remove_of_a_non_delegate_sends_nothing(self):
-        out, sent = _run(server.skill_scope_manager_remove, {("GET", ORG_MANAGERS): Answer(200, {"managers": []}, False)},
-                         scope_kind="organization", scope_id=ORG, email="ada@example.org")
-        assert len(sent) == 1
-        assert out["error"] == ("ada@example.org is not a delegate of this organization, so there is nothing to "
-                                "remove. skill_scope_managers_list shows the delegates.")
+    def test_a_repeated_scope_manager_add_is_a_success(self):
+        holders = {"managers": [_person(7, "Ada Byron", "ada@example.org")]}
+        routes = {("GET", ORG_CANDIDATES): Answer(200, {"candidates": []}, False),
+                  ("GET", ORG_MANAGERS): Answer(200, holders, False)}
+        out, _ = _run(server.skill_scope_manager_add, routes, scope_kind="organization", scope_id=ORG,
+                      email="ada@example.org")
+        assert out["summary"] == "Ada Byron (ada@example.org) already is a delegate of this organization. Nothing changed."
+        assert out["data"]["changed"] is False
 
-    @pytest.mark.parametrize("tool", ["skill_scope_managers_list"])
-    def test_a_bad_scope_kind_raises(self, tool):
+    def test_a_repeated_scope_manager_remove_is_a_success(self):
+        routes = {("GET", ORG_MANAGERS): Answer(200, {"managers": []}, False),
+                  ("GET", ORG_CANDIDATES): Answer(200, MEMBERS, False)}
+        out, sent = _run(server.skill_scope_manager_remove, routes, scope_kind="organization", scope_id=ORG,
+                         email="ada@example.org")
+        assert [m for m, *_ in sent] == ["GET", "GET"]
+        assert out["summary"] == ("Ada Byron (ada@example.org) is not a delegate of this organization, so there is "
+                                  "nothing to remove.")
+        assert out["data"]["changed"] is False
+
+    def test_a_removal_of_someone_outside_the_scope_documents_the_limit(self):
+        routes = {("GET", ORG_MANAGERS): Answer(200, {"managers": []}, False),
+                  ("GET", ORG_CANDIDATES): Answer(200, {"candidates": []}, False)}
+        out, _ = _run(server.skill_scope_manager_remove, routes, scope_kind="organization", scope_id=ORG,
+                      email="gone@example.org")
+        assert out["error"] == ("No delegate and no member of this organization has the email gone@example.org, so "
+                                "there is nothing to remove. skill_scope_managers_list shows the delegates. A "
+                                "delegate who left the organization or was deactivated no longer appears and holds "
+                                "no rights while outside it. An administrator can remove that row in the web app.")
+
+    @pytest.mark.parametrize("tool,extra", [("skill_scope_managers_list", {}),
+                                            ("skill_scope_manager_add", {"email": "ada@example.org"}),
+                                            ("skill_scope_manager_remove", {"email": "ada@example.org"})])
+    def test_a_bad_scope_kind_raises(self, tool, extra):
         for kind in ("tree", "team", ""):
-            out, sent = _run(getattr(server, tool), {}, scope_kind=kind, scope_id=ORG)
+            out, sent = _run(getattr(server, tool), {}, scope_kind=kind, scope_id=ORG, **extra)
             assert out["error"] == "scope_kind must be one of organization, group."
             assert sent == []
 
@@ -445,3 +493,59 @@ class TestScopeManagers:
                       email="ada@example.org")
         assert out["error"] == ("Foundry Connect did not answer. The change may have been made: "
                                 "skill_scope_managers_list shows it, and sending the same call again is safe.")
+
+
+class TestRefusalsOfTheWritePaths:
+    def test_the_group_scope_400_names_the_members_rule(self):
+        routes = {("GET", GROUP_CANDIDATES): Answer(200, MEMBERS, False),
+                  ("PUT", f"{GROUP_MANAGERS}/7"): _refused(400, None, "A scope manager must be a member of the scope.")}
+        out, _ = _run(server.skill_scope_manager_add, routes, scope_kind="group", scope_id="4", email="ada@example.org")
+        assert out["status"] == 400
+        assert out["next_steps"] == ["The person must be a current member of that organization or group. "
+                                     "skill_scope_managers_list shows who already is a delegate."]
+
+    @pytest.mark.parametrize("status,step", [
+        (403, "Only a tree manager sees or changes editors. skills_catalog shows can_manage for each tree."),
+        (404, "This account cannot read that tree. skills_catalog shows the trees it can.")])
+    def test_editor_add_and_remove_refusals(self, status, step):
+        out, _ = _run(server.skill_editor_add, {("GET", EDITOR_CANDIDATES): _refused(status)}, tree_uuid=TREE,
+                      email="ada@example.org")
+        assert out["status"] == status and out["next_steps"] == [step]
+        out, _ = _run(server.skill_editor_remove, {("GET", EDITORS): _refused(status)}, tree_uuid=TREE,
+                      email="ada@example.org")
+        assert out["status"] == status and out["next_steps"] == [step]
+        routes = {("GET", EDITORS): Answer(200, {"editors": [_person(7, "Ada Byron", "ada@example.org")]}, False),
+                  ("DELETE", f"{EDITORS}/7"): _refused(status)}
+        out, _ = _run(server.skill_editor_remove, routes, tree_uuid=TREE, email="ada@example.org")
+        assert out["status"] == status and out["next_steps"] == [step]
+
+    @pytest.mark.parametrize("status,step", [
+        (403, "Only the owner side of an organization or group delegates: an organization admin, the group owner "
+              "or a site admin. skill_scopes_list shows can_delegate for each scope."),
+        (404, "That organization or group is not a scope for this account: it may not exist, or be inactive or "
+              "system generated. skill_scopes_list shows the scopes this account may use.")])
+    def test_scope_manager_add_and_remove_refusals(self, status, step):
+        out, _ = _run(server.skill_scope_manager_add, {("GET", ORG_CANDIDATES): _refused(status)},
+                      scope_kind="organization", scope_id=ORG, email="ada@example.org")
+        assert out["status"] == status and out["next_steps"] == [step]
+        out, _ = _run(server.skill_scope_manager_remove, {("GET", ORG_MANAGERS): _refused(status)},
+                      scope_kind="organization", scope_id=ORG, email="ada@example.org")
+        assert out["status"] == status and out["next_steps"] == [step]
+
+
+@pytest.mark.parametrize("email", ["ada @example.org", "ada@exa\tmple.org", "ada@example.org\nx", "ada@exa\x00mple.org"])
+def test_an_email_with_whitespace_or_control_characters_is_rejected(email):
+    for tool, args in ((server.skill_editor_add, {"tree_uuid": TREE}),
+                       (server.skill_scope_manager_remove, {"scope_kind": "group", "scope_id": "4"})):
+        out, sent = _run(tool, {}, email=email, **args)
+        assert out["error"] == "email must be an email address of at most 100 characters." and sent == []
+
+
+def test_a_failed_people_call_logs_no_email(caplog):
+    caplog.set_level("ERROR")
+    _run(server.skill_editor_add, {("GET", EDITOR_CANDIDATES): _refused(403, "denied", "Nope for ada@example.org.")},
+         tree_uuid=TREE, email="ada@example.org")
+    _run(server.skill_scope_manager_add, {}, scope_kind="group", scope_id="4", email="bad address@example.org")
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "ada@example.org" not in text and "bad address" not in text
+    assert "_PeopleRefused status=403 reason=denied" in text and "ValueError" in text

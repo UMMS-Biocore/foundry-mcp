@@ -35,9 +35,11 @@
   `skill_editor_remove` name the editors of an organization or group tree by
   email. `skill_scope_managers_list`, `skill_scope_manager_add` and
   `skill_scope_manager_remove` name the delegates who may set inclusion for an
-  organization or group. An email must match exactly one member, and an add or
-  a remove that already holds is answered like the first one, so a lost answer
-  is simply sent again. A tree editor does not decide what the members of a
+  organization or group. An email must match exactly one member. Adding
+  someone who already holds the role, or removing a member who does not, answers
+  success and changes nothing, so a lost answer is simply sent again. A
+  delegate who left the organization or group no longer appears and cannot be
+  removed with these tools. A tree editor does not decide what the members of a
   group see. `get_started` gains a `share a skill tree` topic.
   **Requirement:** needs a Foundry Connect version with skill trees, editors
   and scope delegation.

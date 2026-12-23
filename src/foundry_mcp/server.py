@@ -4087,6 +4087,14 @@ def save_knowledge_note(
         return _knowledge_error(e)
 
 
+def _people_log(e: Exception) -> str:
+    """What a log line may say about a failed editor or delegate call: the type, and for a refusal its status and
+    reason. The message can carry an email, so it stays in the tool response only."""
+    if isinstance(e, _skills.SkillRefused):
+        return f"{type(e).__name__} status={e.status} reason={e.reason}"
+    return type(e).__name__
+
+
 def _skill_error(e: Exception) -> str:
     """A skill tool's error. A refusal keeps the server's status, reason and
     details, and says what to call next."""
@@ -4669,8 +4677,9 @@ def skill_editor_add(tree_uuid: str, email: str) -> str:
     not an editor yet (case does not matter). Needs the manager of the tree.
     An editor changes skills in the tree. An editor does not decide what the
     members of a group see: only the group owner, an organization admin and
-    their delegates do, with skill_set_inclusion. Adding someone who already is
-    an editor changes nothing.
+    their delegates do, with skill_set_inclusion. Confirm with the user first.
+    Adding someone who already is an editor answers success and changes
+    nothing (changed false in the data).
 
     Args:
         tree_uuid: The skill tree uuid, from skills_catalog.
@@ -4679,7 +4688,7 @@ def skill_editor_add(tree_uuid: str, email: str) -> str:
     try:
         return json.dumps(_skill_matching.skill_editor_add(get_client(), tree_uuid, email), indent=2)
     except Exception as e:
-        logger.error(f"Error adding a skill editor: {e}")
+        logger.error(f"Error adding a skill editor: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -4697,7 +4706,7 @@ def skill_editor_remove(tree_uuid: str, email: str) -> str:
     try:
         return json.dumps(_skill_matching.skill_editor_remove(get_client(), tree_uuid, email), indent=2)
     except Exception as e:
-        logger.error(f"Error removing a skill editor: {e}")
+        logger.error(f"Error removing a skill editor: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -4728,7 +4737,8 @@ def skill_scope_manager_add(scope_kind: str, scope_id: str, email: str) -> str:
     by email. The email must match exactly one member who is not a delegate
     yet (case does not matter). Needs the owner side: an organization admin,
     the group owner or a site admin. A delegate cannot delegate to others.
-    Adding someone who already is a delegate changes nothing.
+    Confirm with the user first. Adding someone who already is a delegate
+    answers success and changes nothing (changed false in the data).
 
     Args:
         scope_kind: organization or group.
@@ -4738,7 +4748,7 @@ def skill_scope_manager_add(scope_kind: str, scope_id: str, email: str) -> str:
     try:
         return json.dumps(_skill_matching.skill_scope_manager_add(get_client(), scope_kind, scope_id, email), indent=2)
     except Exception as e:
-        logger.error(f"Error adding a scope manager: {e}")
+        logger.error(f"Error adding a scope manager: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -4748,7 +4758,11 @@ def skill_scope_manager_remove(scope_kind: str, scope_id: str, email: str) -> st
     Take the right to set skill inclusion for an organization or group away
     from a delegate, named by email. The email must match a current delegate
     (skill_scope_managers_list). Decisions they already set stay. Needs the
-    owner side. Confirm with the user first.
+    owner side. Confirm with the user first. Removing someone who is a member
+    but no delegate answers success and changes nothing (changed false). A
+    delegate who left the scope or was deactivated no longer appears and holds
+    no rights while outside it, so this tool cannot name them: an
+    administrator can remove that row in the web app.
 
     Args:
         scope_kind: organization or group.
@@ -4759,7 +4773,7 @@ def skill_scope_manager_remove(scope_kind: str, scope_id: str, email: str) -> st
         return json.dumps(_skill_matching.skill_scope_manager_remove(get_client(), scope_kind, scope_id, email),
                           indent=2)
     except Exception as e:
-        logger.error(f"Error removing a scope manager: {e}")
+        logger.error(f"Error removing a scope manager: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -8010,7 +8024,8 @@ _RECIPES = [
             "slug='<slug>', title='<title>') makes the tree, and skill_create(tree_uuid='<uuid>', "
             "...) then writes into it.",
             "skill_editor_add(tree_uuid='<uuid>', email='<email>') lets a "
-            "member of the owner change skills in the tree. skill_editors_list "
+            "member of the owner change skills in the tree (confirm with the "
+            "user first). skill_editors_list "
             "shows who can, and skill_editor_remove takes it away. Private and "
             "public trees have no editors.",
             "skill_inclusion_list(tree_uuid='<uuid>') shows which skills or "
@@ -8023,6 +8038,7 @@ _RECIPES = [
             "A tree editor never decides what the members of a group see: "
             "only the group owner, an organization admin and their delegates "
             "set scope rows. They name delegates with skill_scope_manager_add "
+            "(confirm with the user first) "
             "and list them with skill_scope_managers_list.",
             "skill_set_active(tree_uuid='<uuid>', active='off', path='<path>') "
             "switches a skill, a folder or a tree off for the user alone. "

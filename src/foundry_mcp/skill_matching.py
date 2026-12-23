@@ -7,9 +7,10 @@ These are settings, not changes: setting the same value twice leaves the same
 result, so none of them carries a change id and a lost answer is simply sent
 again.
 
-Tree editors and scope managers are people the owner side names. Adding one
-who is already named, or removing one who is not, is answered 204 like the
-first time, so these calls are also safe to send again.
+Tree editors and scope managers are people the owner side names. The server
+answers 204 for adding someone already named or removing someone who is not,
+and the tools treat "already in the target state" as success too, so a call
+whose answer was lost is simply sent again.
 """
 
 from .client import RequestFailed, send_request
@@ -217,6 +218,8 @@ def skill_scopes_list(client, q="") -> dict:
 
 MANAGED_KINDS = ("organization", "group")
 EMAIL_MAX = 100
+PEOPLE_Q_MAX = 100
+CANDIDATES_MAX = 20
 
 
 class _PeopleRefused(SkillRefused):
@@ -284,15 +287,16 @@ def _people_write(client, method: str, endpoint: str, subject: str) -> None:
 
 def _email(email) -> str:
     text = email.strip().lower() if isinstance(email, str) else ""
-    if not text or "@" not in text or len(text) > EMAIL_MAX:
+    if (not text or "@" not in text or len(text) > EMAIL_MAX
+            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in text)):
         raise ValueError(f"email must be an email address of at most {EMAIL_MAX} characters.")
     return text
 
 
-def _q(q) -> str:
+def _search_text(q) -> str:
     text = q.strip() if isinstance(q, str) else ""
-    if len(text) > SCOPES_Q_MAX:
-        raise ValueError(f"q must be at most {SCOPES_Q_MAX} characters.")
+    if len(text) > PEOPLE_Q_MAX:
+        raise ValueError(f"q must be at most {PEOPLE_Q_MAX} characters.")
     return text
 
 
@@ -302,17 +306,73 @@ def _people(rows) -> list:
             for r in rows or [] if isinstance(r, dict)]
 
 
-def _one_person(rows, email: str, none_message: str) -> dict:
-    """The single row whose email is exactly this one, ignoring case. Raises when there is none or several."""
-    found = [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("email"), str)
-             and r["email"].strip().lower() == email and isinstance(r.get("userId"), int)]
-    if not found:
-        raise ValueError(none_message)
+def _matches(rows, email: str) -> list:
+    """The rows whose email is exactly this one, ignoring case."""
+    return [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("email"), str)
+            and r["email"].strip().lower() == email and isinstance(r.get("userId"), int)]
+
+
+def _only(found: list, email: str):
+    """The one row, None for none. Raises when several members share the email."""
     if len(found) > 1:
         named = ", ".join(f"{r.get('name')} ({r['email']})" for r in found)
         raise ValueError(f"More than one member has the email {email}: {named}. Nothing was sent. Ask the "
                          "owner's administrator which account is meant.")
-    return found[0]
+    return found[0] if found else None
+
+
+def _cap_note(rows) -> str:
+    if isinstance(rows, list) and len(rows) >= CANDIDATES_MAX:
+        return (f" This search lists at most {CANDIDATES_MAX} members, so a match may be hidden: ask the user for "
+                "the email exactly as it is spelled.")
+    return ""
+
+
+def _result(person: dict, ids: dict, summary: str, changed: bool, steps: list) -> dict:
+    data = {**ids, "user_id": person["userId"], "name": person.get("name"), "email": person["email"],
+            "changed": changed}
+    return envelope(summary=summary, data=data, next_steps=steps)
+
+
+def _paths(subject: str) -> tuple:
+    """(candidates path, holders path, holders field) of the editor or the scope manager routes."""
+    if subject == "editor":
+        return "editor-candidates", "editors", "editors"
+    return "candidates", "managers", "managers"
+
+
+def _add_person(client, base: str, subject: str, email: str, ids: dict, noun: str, role: str, none_message: str,
+                steps: list) -> dict:
+    """Add by email. A person who already holds the role is a success with changed false."""
+    candidates_path, holders_path, field = _paths(subject)
+    candidates = _people_read(client, f"{base}/{candidates_path}", subject, {"q": email}).get("candidates")
+    person = _only(_matches(candidates, email), email)
+    if person is None:
+        holders = _people_read(client, f"{base}/{holders_path}", subject).get(field)
+        held = _only(_matches(holders, email), email)
+        if held is None:
+            raise ValueError(none_message + _cap_note(candidates))
+        return _result(held, ids, f"{held.get('name')} ({held['email']}) already {role}. Nothing changed.", False,
+                       steps)
+    _people_write(client, "PUT", f"{base}/{holders_path}/{person['userId']}", subject)
+    return _result(person, ids, f"{person.get('name')} ({person['email']}) {noun}", True, steps)
+
+
+def _remove_person(client, base: str, subject: str, email: str, ids: dict, noun: str, role: str,
+                   unknown_message: str, steps: list) -> dict:
+    """Remove by email. A visible member who holds no role is a success with changed false."""
+    candidates_path, holders_path, field = _paths(subject)
+    holders = _people_read(client, f"{base}/{holders_path}", subject).get(field)
+    person = _only(_matches(holders, email), email)
+    if person is None:
+        candidates = _people_read(client, f"{base}/{candidates_path}", subject, {"q": email}).get("candidates")
+        visible = _only(_matches(candidates, email), email)
+        if visible is None:
+            raise ValueError(unknown_message + _cap_note(candidates))
+        return _result(visible, ids, f"{visible.get('name')} ({visible['email']}) {role}, so there is nothing "
+                                     "to remove.", False, steps)
+    _people_write(client, "DELETE", f"{base}/{holders_path}/{person['userId']}", subject)
+    return _result(person, ids, f"{person.get('name')} ({person['email']}) {noun}", True, steps)
 
 
 def _managed(kind, scope_id) -> tuple:
@@ -338,7 +398,7 @@ def skill_editors_list(client, tree_uuid) -> dict:
 
 def skill_editor_candidates(client, tree_uuid, q="") -> dict:
     tree_uuid = _uuid(tree_uuid, "tree_uuid")
-    text = _q(q)
+    text = _search_text(q)
     response = _people_read(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/editor-candidates", "editor",
                             {"q": text} if text else None)
     people = [{"user_id": r.get("userId"), "name": r.get("name"), "email": r.get("email")}
@@ -353,29 +413,23 @@ def skill_editor_candidates(client, tree_uuid, q="") -> dict:
 def skill_editor_add(client, tree_uuid, email) -> dict:
     tree_uuid = _uuid(tree_uuid, "tree_uuid")
     email = _email(email)
-    response = _people_read(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/editor-candidates", "editor", {"q": email})
-    person = _one_person(response.get("candidates"), email,
-                         f"No member of the tree's owner with the email {email} can be added. Editors are named "
-                         "among the owner's members, and someone who is already an editor is not offered again. "
-                         "skill_editors_list shows the current editors and skill_editor_candidates searches the "
-                         "members.")
-    _people_write(client, "PUT", f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/editors/{person['userId']}", "editor")
-    data = {"tree_uuid": tree_uuid, "user_id": person["userId"], "name": person.get("name"), "email": person["email"]}
-    return envelope(summary=f"{person.get('name')} ({person['email']}) is now an editor of this tree.", data=data,
-                    next_steps=["skill_editors_list shows the editors now.", _EDITOR_RULE])
+    return _add_person(
+        client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}", "editor", email, {"tree_uuid": tree_uuid},
+        "is now an editor of this tree.", "is an editor of this tree",
+        f"No member of the tree's owner with the email {email} can be added. Editors are named among the owner's "
+        "members. skill_editors_list shows the current editors and skill_editor_candidates searches the members.",
+        ["skill_editors_list shows the editors now.", _EDITOR_RULE])
 
 
 def skill_editor_remove(client, tree_uuid, email) -> dict:
     tree_uuid = _uuid(tree_uuid, "tree_uuid")
     email = _email(email)
-    response = _people_read(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/editors", "editor")
-    person = _one_person(response.get("editors"), email,
-                         f"{email} is not an editor of this tree, so there is nothing to remove. "
-                         "skill_editors_list shows the editors.")
-    _people_write(client, "DELETE", f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/editors/{person['userId']}", "editor")
-    data = {"tree_uuid": tree_uuid, "user_id": person["userId"], "name": person.get("name"), "email": person["email"]}
-    return envelope(summary=f"{person.get('name')} ({person['email']}) is no longer an editor of this tree.",
-                    data=data, next_steps=["skill_editors_list shows the editors now."])
+    return _remove_person(
+        client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}", "editor", email, {"tree_uuid": tree_uuid},
+        "is no longer an editor of this tree.", "is not an editor of this tree",
+        f"No editor and no member of the tree's owner has the email {email}, so there is nothing to remove. "
+        "skill_editors_list shows the editors.",
+        ["skill_editors_list shows the editors now."])
 
 
 def skill_scope_managers_list(client, scope_kind, scope_id) -> dict:
@@ -392,28 +446,25 @@ def skill_scope_managers_list(client, scope_kind, scope_id) -> dict:
 def skill_scope_manager_add(client, scope_kind, scope_id, email) -> dict:
     kind, ident = _managed(scope_kind, scope_id)
     email = _email(email)
-    response = _people_read(client, f"{SKILLS_ENDPOINT}/scopes/{kind}/{ident}/candidates", "scope", {"q": email})
-    person = _one_person(response.get("candidates"), email,
-                         f"No member of this {kind} with the email {email} can be made a delegate. Delegates are "
-                         "named among the members, and someone who already is one is not offered again. "
-                         "skill_scope_managers_list shows the current delegates.")
-    _people_write(client, "PUT", f"{SKILLS_ENDPOINT}/scopes/{kind}/{ident}/managers/{person['userId']}", "scope")
-    data = {"scope_kind": kind, "scope_id": ident, "user_id": person["userId"], "name": person.get("name"),
-            "email": person["email"]}
-    return envelope(summary=f"{person.get('name')} ({person['email']}) may now set skill inclusion for this "
-                            f"{kind} (skill_set_inclusion).",
-                    data=data, next_steps=["skill_scope_managers_list shows the delegates now."])
+    return _add_person(
+        client, f"{SKILLS_ENDPOINT}/scopes/{kind}/{ident}", "scope", email,
+        {"scope_kind": kind, "scope_id": ident},
+        f"may now set skill inclusion for this {kind} (skill_set_inclusion).",
+        f"is a delegate of this {kind}",
+        f"No member of this {kind} with the email {email} can be made a delegate. Delegates are named among the "
+        "members. skill_scope_managers_list shows the current delegates.",
+        ["skill_scope_managers_list shows the delegates now."])
 
 
 def skill_scope_manager_remove(client, scope_kind, scope_id, email) -> dict:
     kind, ident = _managed(scope_kind, scope_id)
     email = _email(email)
-    response = _people_read(client, f"{SKILLS_ENDPOINT}/scopes/{kind}/{ident}/managers", "scope")
-    person = _one_person(response.get("managers"), email,
-                         f"{email} is not a delegate of this {kind}, so there is nothing to remove. "
-                         "skill_scope_managers_list shows the delegates.")
-    _people_write(client, "DELETE", f"{SKILLS_ENDPOINT}/scopes/{kind}/{ident}/managers/{person['userId']}", "scope")
-    data = {"scope_kind": kind, "scope_id": ident, "user_id": person["userId"], "name": person.get("name"),
-            "email": person["email"]}
-    return envelope(summary=f"{person.get('name')} ({person['email']}) no longer sets skill inclusion for this {kind}.",
-                    data=data, next_steps=["skill_scope_managers_list shows the delegates now."])
+    return _remove_person(
+        client, f"{SKILLS_ENDPOINT}/scopes/{kind}/{ident}", "scope", email,
+        {"scope_kind": kind, "scope_id": ident},
+        f"no longer sets skill inclusion for this {kind}.", f"is not a delegate of this {kind}",
+        f"No delegate and no member of this {kind} has the email {email}, so there is nothing to remove. "
+        "skill_scope_managers_list shows the delegates. A delegate who left the "
+        f"{kind} or was deactivated no longer appears and holds no rights while outside it. An administrator can "
+        "remove that row in the web app.",
+        ["skill_scope_managers_list shows the delegates now."])
