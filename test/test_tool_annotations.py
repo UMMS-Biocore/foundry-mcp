@@ -18,7 +18,7 @@ def _listed_tools():
 
 def test_table_names_exactly_the_registered_tools():
     registered = set(_listed_tools())
-    assert len(registered) == 145
+    assert len(registered) == 151
     assert registered - set(TOOL_ANNOTATIONS) == set(), "tools missing from tool_annotations.py"
     assert set(TOOL_ANNOTATIONS) - registered == set(), "tool_annotations.py lists tools that do not exist"
 
@@ -61,6 +61,8 @@ def test_a_read_only_tool_is_never_destructive():
         "skill_move",
         "skill_delete",
         "skill_revert",
+        "skill_tree_update",
+        "skill_tree_delete",
     ],
 )
 def test_tools_that_delete_overwrite_or_stop_are_destructive(name):

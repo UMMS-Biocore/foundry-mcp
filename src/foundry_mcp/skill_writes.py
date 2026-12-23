@@ -42,19 +42,48 @@ _BEFORE_LOOKUP_REASONS = frozenset({"storage_unavailable", "repository_path_occu
 class SkillWriteRefused(SkillRefused):
     """A change that was refused, or whose outcome is unknown (`unknown`)."""
 
-    def __init__(self, status, reason, details, message, change_id: str, unknown: bool, action: str):
+    def __init__(self, status, reason, details, message, change_id: str, unknown: bool, action: str,
+                 private_create: bool = False):
         super().__init__(status, reason, details, message)
         self.change_id = change_id
         self.unknown = unknown
         self.action = action
+        self.private_create = private_create
 
     def _look(self) -> str:
         """The tool that shows whether the change was made."""
+        if self.action == "tree_update":
+            return "skills_catalog"
         return "skills_browse" if self.action == "create" else "skill_versions"
 
     def next_steps(self) -> list:
+        steps = self._steps()
+        tree = self.details.get("treeUuid") if isinstance(self.details, dict) else None
+        if self.private_create and isinstance(tree, str) and tree:
+            # The private tree is settled by now: a retry goes to it by name.
+            return [f"Your private tree is {tree}. Call skill_create again with tree_uuid {tree} and change_id "
+                    f"{self.change_id}, once what was refused is dealt with."] + steps
+        return steps
+
+    def _tree_required_steps(self) -> list:
+        trees = self.details.get("trees") if isinstance(self.details, dict) else None
+        named = ", ".join(f"{t.get('title')} ({t.get('uuid')})" for t in trees or [] if isinstance(t, dict))
+        return [f"You have more than one private tree{f': {named}' if named else ''}. Ask the person which one "
+                "to save into, then call skill_create again with tree_uuid set to it and no change_id."]
+
+    def _steps(self) -> list:
         details = self.details if isinstance(self.details, dict) else {}
         path = details.get("path")
+        if self.reason == "tree_required" and self.action == "create":
+            return self._tree_required_steps()
+        if self.action == "tree_update" and not self.unknown:
+            if self.reason == "conflict":
+                return ["Someone changed the tree since you read it. Read it again with skills_catalog, merge your "
+                        "change into what is there now, then call skill_tree_update with the new head_commit as "
+                        "base_commit and no change_id."]
+            if self.reason == "slug_permanent":
+                return ["The slug of a tree is permanent. Change the title instead, or make a new tree with "
+                        "skill_tree_create."]
         if self.unknown and self.status is not None and (400 <= self.status < 500
                                                          or self.reason in _BEFORE_LOOKUP_REASONS):
             return [f"An earlier try of this change may have been made. Look with {self._look()} first. If it was not, "
@@ -143,7 +172,7 @@ def _put_files(files) -> list:
 
 
 def _write(client, method: str, endpoint: str, change_id: str, action: str, body: dict = None,
-           params: dict = None, retrying: bool = False) -> dict:
+           params: dict = None, retrying: bool = False, private_create: bool = False) -> dict:
     """Send one change. Answers the body, or raises SkillWriteRefused, which
     says whether the change may have been made. `retrying` says the caller
     sent it before."""
@@ -152,20 +181,20 @@ def _write(client, method: str, endpoint: str, change_id: str, action: str, body
         answer = send_request(client, method, endpoint, params=params, data=body, retry=True)
     except RequestFailed as e:
         raise SkillWriteRefused(None, e.reason, None, e.message, change_id, e.may_have_arrived or retrying,
-                                action) from e
+                                action, private_create) from e
     data = answer.body if isinstance(answer.body, dict) else {}
     if 200 <= answer.status < 300:
         if isinstance(data.get("commit"), str):
             return data
         raise SkillWriteRefused(answer.status, None, None, "Foundry Connect's answer could not be read, so the change "
-                                "may have been made.", change_id, True, action)
+                                "may have been made.", change_id, True, action, private_create)
     reason, details, message = refusal_parts(answer, "This account may not change that skill tree.")
     # A server or gateway error with no reason says nothing about the change.
     unknown = reason in _KEEP_ID_REASONS or (reason is None and answer.status >= 500)
     if answer.earlier_attempt_lost or retrying:
         # A 400 is about the arguments, which were the same in the earlier try.
         unknown = unknown or reason in _BEFORE_LOOKUP_REASONS or (reason is None and answer.status != 400)
-    raise SkillWriteRefused(answer.status, reason, details, message, change_id, unknown, action)
+    raise SkillWriteRefused(answer.status, reason, details, message, change_id, unknown, action, private_create)
 
 
 def _read_first(retrying: bool, change_id: str, action: str, read, *args):
@@ -204,7 +233,11 @@ def _reread_step(skill_uuid: str, why: str) -> str:
 
 
 def skill_create(client, tree_uuid, path, files, change_id="") -> dict:
-    tree_uuid = _uuid(tree_uuid, "tree_uuid")
+    """A blank tree_uuid saves into the caller's private tree, which the first
+    save makes."""
+    private = not _text(tree_uuid)
+    if not private:
+        tree_uuid = _uuid(tree_uuid, "tree_uuid")
     path = _skill_path(path)
     files = _put_files(files)
     if not any(f["path"] == SKILL_FILE for f in files):
@@ -212,11 +245,17 @@ def skill_create(client, tree_uuid, path, files, change_id="") -> dict:
     retrying = bool(_text(change_id))
     change_id = _change_id(change_id)
     body = {"changeId": change_id, "path": path, "files": files}
-    response = _write(client, "POST", f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/skills", change_id, "create", body,
-                      retrying=retrying)
+    endpoint = f"{SKILLS_ENDPOINT}/private/skills" if private else f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/skills"
+    response = _write(client, "POST", endpoint, change_id, "create", body, retrying=retrying, private_create=private)
     data = _data(response, change_id)
-    return envelope(summary=f"Created {_named(data['skills']) or path}.", data=data,
-                    next_steps=[f"Read it back with skill_read and path {path}.", _edit_step(data["commit"])])
+    where = ""
+    if private and isinstance(response.get("treeUuid"), str):
+        data["tree_uuid"] = tree_uuid = response["treeUuid"]
+        where = f" in your private tree {tree_uuid}"
+    read = f"Read it back with skill_read, tree_uuid {tree_uuid} and path {path}." if private and where \
+        else f"Read it back with skill_read and path {path}."
+    return envelope(summary=f"Created {_named(data['skills']) or path}{where}.", data=data,
+                    next_steps=[read, _edit_step(data["commit"])])
 
 
 def _nested_owner(client, tree_uuid: str, folder: str, file: str):

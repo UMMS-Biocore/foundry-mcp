@@ -153,6 +153,23 @@ def _files(entries) -> list:
     return out
 
 
+def _blockers(state: dict) -> list:
+    """The inclusion rows that keep a skill or tree off for the reader: the
+    path they sit at, the kind and name of their scope, and their state."""
+    out = []
+    for b in state.get("blockers") or []:
+        if not isinstance(b, dict):
+            continue
+        scope = b.get("scope") if isinstance(b.get("scope"), dict) else {}
+        out.append({"path": b.get("path"), "scope": scope.get("kind"), "scope_name": scope.get("name"),
+                    "state": b.get("state")})
+    return out
+
+
+def _broken_links(entries) -> list:
+    return [{"path": b.get("path"), "name": b.get("name")} for b in entries or [] if isinstance(b, dict)]
+
+
 def _node_row(c: dict) -> dict:
     state = c.get("state") if isinstance(c.get("state"), dict) else {}
     return {
@@ -164,6 +181,7 @@ def _node_row(c: dict) -> dict:
         "has_children": bool(c.get("hasChildren")),
         "skill_uuid": c.get("skillUuid"),
         "on": bool(state.get("on")),
+        "blockers": _blockers(state),
     }
 
 
@@ -361,12 +379,17 @@ def skills_catalog(client, cursor=None, type=None, include_inactive=False) -> di
             "skill_count": e.get("skillCount"),
             "on": bool(state.get("on")),
             "off_reason": None if state.get("on") else state.get("reason"),
+            "blockers": _blockers(state),
+            "can_manage": e.get("canManage") is True,
+            "head_commit": e.get("headCommit") if isinstance(e.get("headCommit"), str) else None,
         })
     next_cursor = response.get("nextCursor") or None
     summary = f"{len(trees)} skill tree(s) this account can read."
     steps = []
     if trees:
         steps.append("Call skills_browse with a tree's uuid to see its top folders and skills.")
+    if any(t["can_manage"] and t["head_commit"] for t in trees):
+        steps.append("For a tree with can_manage true, head_commit is the base_commit that skill_tree_update needs.")
     if next_cursor:
         steps.append(f"More trees follow: call skills_catalog again with cursor {next_cursor}.")
     return envelope(summary=summary, data={"trees": trees, "next_cursor": next_cursor}, next_steps=steps)
@@ -392,9 +415,17 @@ def skills_browse(client, tree_uuid, path="", cursor=None, type=None) -> dict:
         steps.append("Open a folder with skills_browse and its path.")
     if next_cursor:
         steps.append(f"More entries follow: call skills_browse again with cursor {next_cursor}.")
+    broken = _broken_links(response.get("brokenLinks"))
+    if broken:
+        named = ", ".join(str(b["path"]) for b in broken[:10]) + (" and more" if len(broken) > 10 else "")
+        steps.append(f"Links hidden from readers because their target is deleted or unreadable: {named}. "
+                     "Delete or fix them.")
     tree = response.get("tree") if isinstance(response.get("tree"), dict) else {}
+    head = tree.get("headCommit")
     data = {"tree": {"uuid": tree.get("uuid"), "title": tree.get("title")}, "can_write": tree.get("canWrite"),
-            "path": path, "children": children, "next_cursor": next_cursor, **_freshness(response)}
+            "can_manage": tree.get("canManage") is True, "head_commit": head if isinstance(head, str) else None,
+            "path": path, "children": children, "broken_links": broken, "next_cursor": next_cursor,
+            **_freshness(response)}
     return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
 
 

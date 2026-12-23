@@ -59,6 +59,7 @@ from . import hpc_apps as _hpc_apps
 from . import compute as _compute
 from . import knowledge as _knowledge
 from . import knowledge_notes as _knowledge_notes
+from . import skill_trees as _skill_trees
 from . import skill_writes as _skill_writes
 from . import skills as _skills
 
@@ -4242,13 +4243,16 @@ def skill_deleted_list(tree_uuid: str) -> str:
 
 
 @_tool()
-def skill_create(tree_uuid: str, path: str, files: list[dict], change_id: str = "") -> str:
+def skill_create(path: str, files: list[dict], tree_uuid: str = "", change_id: str = "") -> str:
     """
     Create a skill: a folder of a skill tree with a SKILL.md and, if wanted,
     supporting files. Confirm the path and the text with the user first.
 
-    You need a tree you may change: can_write is true in skills_browse. If no
-    tree has it, tell the user, since these tools cannot make a tree yet.
+    Leave tree_uuid blank to save into the caller's own private tree, which the
+    first save makes. A person with several private trees is asked to choose
+    one: the refusal lists them, and you call again with that tree_uuid. To
+    save into another tree you need one you may change: can_write is true in
+    skills_browse.
     Every folder above the path must already be a skill: for lab/qc, create
     lab first.
 
@@ -4267,9 +4271,9 @@ def skill_create(tree_uuid: str, path: str, files: list[dict], change_id: str = 
     never created twice. Leave it blank for a new change.
 
     Args:
-        tree_uuid: The skill tree uuid, from skills_catalog.
         path: Where the skill goes, such as lab/qc: lower case letters, digits and '-'.
         files: The files, each {"path": "SKILL.md", "content": "<text>"}. SKILL.md is required. At most 200.
+        tree_uuid: Optional. The skill tree uuid, from skills_catalog. Blank saves into your private tree and makes it on the first save.
         change_id: Optional. The change_id of an earlier call to retry.
     """
     try:
@@ -4408,6 +4412,125 @@ def skill_revert(tree_uuid: str, skill_uuid: str, version: str = "", path: str =
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error(f"Error reverting a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_owners_list(q: str = "") -> str:
+    """
+    List the owners this account may make a skill tree for: itself (a private
+    tree), the organizations it administers, the groups it owns, and public
+    for a site administrator. At most 50 are listed, with truncated true when
+    more matched: narrow them with q. Read only.
+
+    Args:
+        q: Optional. A part of the owner's name.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_owners_list(get_client(), q), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill tree owners: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_create(owner_kind: str, owner_id: str, slug: str, title: str, description: str = "",
+                      tags: Optional[list[str]] = None) -> str:
+    """
+    Make a skill tree for an owner. Confirm the owner, slug and title with the
+    user first: the slug can never be changed. skill_owners_list names the
+    owners this account may use. Then add skills with skill_create.
+
+    Args:
+        owner_kind: organization, group, private or public, as skill_owners_list answers it.
+        owner_id: The owner's id from skill_owners_list: the organization uuid, the group id, or your own user id for private. Blank for public.
+        slug: The tree's permanent short name: lower case letters, digits and '-', at most 64.
+        title: The tree's title, at most 256 characters.
+        description: Optional. A short description, at most 1024 characters.
+        tags: Optional. Tags, at most 20.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_create(get_client(), owner_kind, owner_id, slug, title,
+                                                         description, tags), indent=2)
+    except Exception as e:
+        logger.error(f"Error creating a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_update(tree_uuid: str, base_commit: str, title: str = "", description: str = "",
+                      tags: Optional[list[str]] = None, change_id: str = "") -> str:
+    """
+    Change a skill tree's title, description or tags as one change. Needs a
+    tree you manage (can_manage in skills_catalog). The slug is permanent and
+    cannot be changed. Confirm the change with the user first.
+
+    Pass the head_commit that skills_catalog (or skills_browse) answered for
+    the tree as base_commit: when the tree changed since, the update is refused
+    with reason conflict, and you read, merge and try again. Only the fields
+    you pass change. Tags replace the current tags; an empty list clears them.
+
+    Every call gets a change_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that change_id: the change is
+    never made twice. Leave it blank for a new change.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        base_commit: The head_commit skills_catalog answered for this tree.
+        title: Optional. The new title.
+        description: Optional. The new description.
+        tags: Optional. The new tags, replacing the current ones.
+        change_id: Optional. The change_id of an earlier call to retry.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_update(get_client(), tree_uuid, base_commit, title, description,
+                                                         tags, change_id), indent=2)
+    except Exception as e:
+        logger.error(f"Error updating a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_delete(tree_uuid: str) -> str:
+    """
+    Delete a skill tree you manage. The tree can be restored with
+    skill_tree_restore. Confirm with the user first.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_delete(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error deleting a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_restore(tree_uuid: str) -> str:
+    """
+    Restore a deleted skill tree you manage. skill_tree_deleted_list finds it.
+
+    Args:
+        tree_uuid: The deleted skill tree uuid.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_restore(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error restoring a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_deleted_list() -> str:
+    """
+    List the deleted skill trees this account manages, newest deletion first,
+    with each one's uuid, title and deletion date. Read only.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_deleted_list(get_client()), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing deleted skill trees: {e}")
         return _skill_error(e)
 
 
