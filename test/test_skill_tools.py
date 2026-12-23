@@ -90,6 +90,42 @@ class TestSkillRead:
         assert data["stale"] is False
         assert "lab/qc" in out["summary"]
 
+    def test_node_passes_children_kinds_and_agents(self):
+        node = _node()
+        node["files"] = [{"path": "SKILL.md", "size": 30, "kind": "persona"},
+                         {"path": "scripts/a.py", "size": 3, "kind": "code"}]
+        node["children"] = [{
+            "path": "lab/qc/reads", "name": "reads", "description": "Read level checks", "type": "skill",
+            "isLink": False, "hasChildren": False, "skillUuid": SKILL, "state": _state(),
+        }]
+        node["childrenTruncated"] = True
+        node["agents"] = [{"name": "qc-bot", "useFor": "Checking reads"}]
+        out, _ = _run(server.skill_read, {NODE: _ok(node)}, tree_uuid=TREE, path="lab/qc")
+        data = out["data"]
+        assert [f["kind"] for f in data["files"]] == ["persona", "code"]
+        assert data["children"] == [{
+            "path": "lab/qc/reads", "name": "reads", "description": "Read level checks", "type": "skill",
+            "is_link": False, "has_children": False, "skill_uuid": SKILL, "on": True,
+        }]
+        assert data["children_truncated"] is True
+        assert data["agents"] == [{"name": "qc-bot", "use_for": "Checking reads"}]
+        steps = " ".join(out["next_steps"])
+        assert "only the child that fits" in steps
+        assert "cut" in out["summary"]
+
+    def test_older_backend_without_children_still_reads(self):
+        out, _ = _run(server.skill_read, {NODE: _ok(_node())}, tree_uuid=TREE, path="lab/qc")
+        data = out["data"]
+        for key in ("children", "children_truncated", "agents"):
+            assert key not in data
+        assert all("kind" not in f for f in data["files"])
+
+    def test_guidance_says_read_parent_then_one_child(self):
+        assert "parent" in server.SERVER_INSTRUCTIONS
+        assert "child" in server.SERVER_INSTRUCTIONS
+        doc = server.skill_read.__doc__
+        assert "parent" in doc and "every child" in doc
+
     def test_read_version_by_path_resolves_uuid(self):
         out, sent = _run(server.skill_read, {NODE: _ok(_node()), FILE: _ok(_file())},
                          tree_uuid=TREE, path="lab/qc", version="#3")

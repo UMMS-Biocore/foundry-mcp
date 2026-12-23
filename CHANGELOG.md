@@ -17,6 +17,12 @@
   server a retried save can create a second copy.
 
 ### Added
+- **`skill_read`** passes through a skill's `children` (at most 40, with
+  `children_truncated`), the `agents` it suggests, and a `kind` for each file
+  (persona, template, code, text or other). The tool description and the server
+  instructions say to read a parent first and open only the child that fits the
+  goal, not every child. A server that does not answer these fields is read as
+  before.
 - **`download_file`** returns a figure or a PDF page as image content. For a
   `.png`, `.jpg`, `.jpeg` or `.pdf` file, `delivery="auto"` (and the new
   `delivery="image"`) has the Foundry Connect server render it, so the model
