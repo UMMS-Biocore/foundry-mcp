@@ -88,14 +88,16 @@ class TestSetInclusion:
         assert sent[0][3]["scope"] == {"kind": "group", "groupId": 12} and sent[0][3]["path"] == ""
         assert sent[0][4] is True  # a setting: sending it again is harmless
 
-    @pytest.mark.parametrize("kwargs", [
-        {"state": "maybe"}, {"scope_kind": "private"}, {"scope_kind": "organization", "scope_id": "x"},
-        {"scope_kind": "group", "scope_id": "0"}, {"scope_kind": "tree", "scope_id": "5"}, {"path": "Bad Path"},
+    @pytest.mark.parametrize("kwargs, message", [
+        ({"state": "maybe"}, "state must be one of"), ({"scope_kind": "private"}, "scope_kind must be one of"),
+        ({"scope_kind": "organization", "scope_id": "x"}, "scope_id must be a uuid"),
+        ({"scope_kind": "group", "scope_id": "0"}, "scope_id of a group"),
+        ({"scope_kind": "tree", "scope_id": "5"}, "no scope_id"), ({"path": "Bad Path"}, "skill path"),
     ])
-    def test_set_inclusion_rejects_bad_input(self, kwargs):
+    def test_set_inclusion_rejects_bad_input(self, kwargs, message):
         out, _ = _run(server.skill_set_inclusion, {}, **{"tree_uuid": TREE, "path": "lab/qc", "state": "excluded",
                                                          **kwargs})
-        assert "error" in out
+        assert message in out["error"]
 
     def test_set_inclusion_clears_an_orphan(self):
         out, sent = self._set(path="lab/gone", state="included")
@@ -108,7 +110,7 @@ class TestSetInclusion:
                       scope_id=ORG)
         assert out["status"] == 403
         steps = " ".join(out["next_steps"])
-        assert "skill_scopes_list" in steps and "owner" in steps
+        assert "skill_scopes_list" in steps and "tree manager" in steps and "organization or group" in steps
         assert "skills_catalog" not in steps
 
     def test_set_inclusion_unknown_scope_points_at_the_state_tools(self):
@@ -116,6 +118,30 @@ class TestSetInclusion:
         out, _ = _run(server.skill_set_inclusion, routes, tree_uuid=TREE, path="lab/qc", state="excluded")
         steps = " ".join(out["next_steps"])
         assert "skill_inclusion_list" in steps and "skill_scopes_list" in steps
+
+
+class TestRefusalSteps:
+    def test_status_400_steps(self):
+        out, _ = _run(server.skill_set_inclusion, {("PUT", INCLUSION): _refused(400)}, tree_uuid=TREE,
+                      path="lab/qc", state="excluded")
+        assert "skills_browse" in " ".join(out["next_steps"])
+        out, _ = _run(server.skill_set_active, {("PUT", ACTIVATION): _refused(400)}, tree_uuid=TREE, active="on",
+                      path="lab/qc")
+        assert "switch that folder on first" in " ".join(out["next_steps"])
+
+    def test_set_active_404_step(self):
+        out, _ = _run(server.skill_set_active, {("PUT", ACTIVATION): _refused(404)}, tree_uuid=TREE, active="on")
+        assert "skills_catalog" in " ".join(out["next_steps"])
+
+    def test_no_answer_names_the_same_action_in_message_and_step(self):
+        lost = RequestFailed("connection_failed", "Foundry Connect did not answer.", True)
+        out, _ = _run(server.skill_set_inclusion, {("PUT", INCLUSION): lost}, tree_uuid=TREE, path="lab/qc",
+                      state="excluded")
+        assert "skill_inclusion_list" in out["error"] and "skill_inclusion_list" in " ".join(out["next_steps"])
+        out, _ = _run(server.skill_set_active, {("PUT", ACTIVATION): lost}, tree_uuid=TREE, active="on")
+        assert out["status"] is None and "may have been made" in out["error"]
+        assert "send skill_set_active again" in out["error"]
+        assert "send skill_set_active again" in " ".join(out["next_steps"]).lower()
 
 
 class TestSetActive:
@@ -157,6 +183,20 @@ class TestSetActive:
         off = self._state(on=False, reason="user_off", switchedOffAt="lab")
         out, _ = self._set(Answer(200, off, False), active="off")
         assert out["data"]["switched_off_at"] == "lab"
+
+    def test_set_active_off_by_default_can_be_switched_on_by_the_person(self):
+        state = {"on": False, "reason": "off_by_default", "userCanSwitchOn": True, "blockers": [
+            {"path": "lab/qc", "scope": {"kind": "tree", "id": "", "name": None}, "state": "off_by_default"}]}
+        out, _ = self._set(Answer(200, state, False), active="off", path="lab/qc")
+        steps = " ".join(out["next_steps"])
+        assert "switch it on yourself" in steps and "active on" in steps and "cannot be switched on" not in steps
+        assert "the tree itself" in out["summary"]
+
+    def test_set_active_switched_off_at_the_whole_tree(self):
+        off = self._state(on=False, reason="user_off", switchedOffAt="")
+        out, _ = self._set(Answer(200, off, False), active="off", path="lab/qc")
+        assert "you switched off the whole tree" in out["summary"]
+        assert "path ''" in " ".join(out["next_steps"])
 
     def test_set_active_excluded_refusal_points_at_inclusion(self):
         routes = {("PUT", ACTIVATION): _refused(403, None, "This skill is excluded and cannot be switched on.")}

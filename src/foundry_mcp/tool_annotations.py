@@ -123,7 +123,6 @@ _GROUPS = {
         "skill_create",
         "skill_tree_create",
         "skill_tree_restore",
-        "skill_set_inclusion",
         "skill_set_active",
         "create_vmeta_dataset",
         "create_run",
@@ -187,6 +186,7 @@ _GROUPS = {
         "skill_revert",
         "skill_tree_update",
         "skill_tree_delete",
+        "skill_set_inclusion",
     ),
     # Acts on a cluster, a cloud machine or a running app in a way that may
     # overwrite earlier outputs, change files or stop work: launching a run,

@@ -19,6 +19,10 @@ SCOPES_MAX = 50
 SCOPES_Q_MAX = 100
 
 
+_CHECK = {"inclusion": "look with skill_inclusion_list",
+          "active": "send skill_set_active again with the same arguments, which answers the state it leaves"}
+
+
 class _SetRefused(SkillRefused):
     """A refused setting. Its steps name the right the refusal is about."""
 
@@ -49,8 +53,7 @@ class _SetRefused(SkillRefused):
                 return ["Use a path that is a skill or folder of the tree (skills_browse lists them). If an "
                         "enclosing folder is switched off, switch that folder on first."]
         if self.status is None:
-            where = "skill_inclusion_list" if self.action == "inclusion" else "skill_set_active with the same arguments"
-            return [f"Foundry Connect gave no answer. Check with {where}, then try again."]
+            return [f"Foundry Connect gave no answer. {_CHECK[self.action].capitalize()}, then try again."]
         return super().next_steps()
 
 
@@ -61,8 +64,7 @@ def _put(client, endpoint: str, body: dict, action: str) -> dict:
     except RequestFailed as e:
         message = e.message
         if e.may_have_arrived:
-            check = "skill_inclusion_list" if action == "inclusion" else "the state this tool answers"
-            message += f" The setting may have been made: look with {check} before trying again."
+            message += f" The setting may have been made: {_CHECK[action]} before trying again."
         raise _SetRefused(SkillRefused(None, e.reason, None, message), action) from e
     if 200 <= answer.status < 300:
         return answer.body if isinstance(answer.body, dict) else {}
@@ -135,7 +137,8 @@ def skill_set_inclusion(client, tree_uuid, path, state, scope_kind="tree", scope
     _put(client, f"{SKILLS_ENDPOINT}/trees/{tree_uuid}/inclusion",
          {"path": path, "scope": scope, "state": state}, "inclusion")
     where = f"'{path}'" if path else "the whole tree"
-    label = "the tree itself" if scope["kind"] == "tree" else f"the {scope['kind']} (id {scope_id})"
+    label = ("the tree itself" if scope["kind"] == "tree"
+             else f"the {scope['kind']} (id {scope.get('organizationId') or scope.get('groupId')})")
     if state == "included":
         summary = (f"{where.capitalize()} is included for {label} again: any decision there is gone, "
                    "including one left at a path that no longer exists.")
@@ -169,8 +172,12 @@ def skill_set_active(client, tree_uuid, active, path="") -> dict:
                    f"{_scope_label(first['scope_kind'], first['scope_name'])}.")
         if len(blockers) > 1:
             summary += f" {len(blockers) - 1} more decision(s) keep it off."
-        steps.append("skill_inclusion_list shows every decision. Whoever decides for that scope changes it with "
-                     "skill_set_inclusion.")
+        if state.get("reason") == "off_by_default":
+            steps.append("You can switch it on yourself with skill_set_active and active on. Whoever decides for "
+                         "that scope can also change it with skill_set_inclusion.")
+        else:
+            steps.append("skill_inclusion_list shows every decision. Excluded cannot be switched on by a person: "
+                         "whoever decides for that scope changes it with skill_set_inclusion.")
     elif data.get("switched_off_at") is not None:
         at = f"'{data['switched_off_at']}'" if data["switched_off_at"] else "the whole tree"
         summary = f"{where.capitalize()} is off for you, because you switched off {at}."

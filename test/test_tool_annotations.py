@@ -63,6 +63,7 @@ def test_a_read_only_tool_is_never_destructive():
         "skill_revert",
         "skill_tree_update",
         "skill_tree_delete",
+        "skill_set_inclusion",
     ],
 )
 def test_tools_that_delete_overwrite_or_stop_are_destructive(name):
@@ -108,3 +109,8 @@ def test_name_prefixes_that_only_read_are_read_only():
 def test_an_unclassified_tool_is_refused():
     with pytest.raises(KeyError, match="no entry in tool_annotations.py"):
         annotations_for("a_tool_nobody_classified")
+
+
+def test_setting_inclusion_replaces_decisions_but_a_personal_switch_does_not():
+    assert annotations_for("skill_set_inclusion").destructiveHint is True
+    assert annotations_for("skill_set_active").destructiveHint is False

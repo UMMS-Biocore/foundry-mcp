@@ -4541,7 +4541,9 @@ def skill_inclusion_list(tree_uuid: str) -> str:
     List the inclusion decisions that apply to you on a skill tree: which
     skills or folders the tree, your organizations and your groups exclude or
     turn off by default, who set each and whether you may change it. A row
-    whose skill or folder no longer exists is marked orphaned. Read only.
+    whose skill or folder no longer exists is marked orphaned. A state is
+    excluded (nobody in that scope can switch the skill on) or off_by_default
+    (off until a person switches it on). Read only.
 
     Args:
         tree_uuid: The skill tree uuid, from skills_catalog.
@@ -4559,7 +4561,9 @@ def skill_set_inclusion(tree_uuid: str, path: str, state: str, scope_kind: str =
     """
     Decide whether a skill, a folder or the whole tree is included, excluded
     or off by default for a scope: the tree itself, an organization or a
-    group. included removes the decision, which also clears an orphaned one.
+    group. included means no decision: it removes one, which also clears an
+    orphaned one. excluded means nobody in the scope can switch the skill on.
+    off_by_default means it is off until a person switches it on.
     You need the right to decide for that scope: skill_scopes_list shows the
     organizations and groups you may use. Confirm with the user first, because
     it changes what every member of the scope sees.
@@ -4585,7 +4589,10 @@ def skill_set_active(tree_uuid: str, active: str, path: str = "") -> str:
     Switch a skill, a folder or a whole tree on or off for yourself only.
     reset removes your switch. A skill a scope excluded cannot be switched on.
     Answers whether it is on for you now and, when it is not, the decisions
-    that keep it off.
+    that keep it off. reason is on, excluded (a scope decision, you cannot
+    switch it on), off_by_default (off until you switch it on) or user_off
+    (you switched it, or a folder around it, off). switched_off_at is the
+    path you switched off, blank for the whole tree.
 
     Args:
         tree_uuid: The skill tree uuid, from skills_catalog.
