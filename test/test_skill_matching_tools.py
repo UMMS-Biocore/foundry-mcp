@@ -230,3 +230,218 @@ def test_a_lost_answer_is_reported_without_a_repeat_claim():
     routes = {("PUT", INCLUSION): RequestFailed("timeout", "Foundry Connect did not answer.", True)}
     out, _ = _run(server.skill_set_inclusion, routes, tree_uuid=TREE, path="lab/qc", state="excluded")
     assert out["status"] is None and "may have been made" in out["error"]
+
+
+EDITORS = f"{BASE}/trees/{TREE}/editors"
+EDITOR_CANDIDATES = f"{BASE}/trees/{TREE}/editor-candidates"
+ORG_MANAGERS = f"{BASE}/scopes/organization/{ORG}/managers"
+ORG_CANDIDATES = f"{BASE}/scopes/organization/{ORG}/candidates"
+GROUP_MANAGERS = f"{BASE}/scopes/group/4/managers"
+GROUP_CANDIDATES = f"{BASE}/scopes/group/4/candidates"
+NOT_APPLICABLE = _refused(409, "not_applicable", "Private and public skill trees have no editors.")
+
+
+def _person(user_id, name, email):
+    return {"userId": user_id, "name": name, "email": email, "addedBy": 1, "dateAdded": "2026-12-01T10:00:00.000Z"}
+
+
+MEMBERS = {"candidates": [{"userId": 7, "name": "Ada Byron", "email": "ada@example.org"},
+                          {"userId": 8, "name": "Adam Smith", "email": "adam@example.org"}]}
+
+
+class TestTreeEditors:
+    def test_editors_list_shows_name_and_email_to_managers(self):
+        body = {"editors": [_person(7, "Ada Byron", "ada@example.org")]}
+        out, sent = _run(server.skill_editors_list, {("GET", EDITORS): Answer(200, body, False)}, tree_uuid=TREE)
+        assert out["data"]["editors"] == [{"user_id": 7, "name": "Ada Byron", "email": "ada@example.org",
+                                           "added_by": 1, "date_added": "2026-12-01T10:00:00.000Z"}]
+        assert out["summary"] == "1 editor(s) can change skills in this tree."
+        steps = " ".join(out["next_steps"])
+        assert "skill_editor_add" in steps and "skill_editor_remove" in steps
+        assert "never decides what the members" in steps and "skill_set_inclusion" in steps
+        assert sent[0][0] == "GET" and sent[0][4] is True
+
+    def test_editors_list_with_no_editors(self):
+        out, _ = _run(server.skill_editors_list, {("GET", EDITORS): Answer(200, {"editors": []}, False)},
+                      tree_uuid=TREE)
+        assert out["summary"] == "0 editor(s) can change skills in this tree."
+        assert "skill_editor_add" in " ".join(out["next_steps"])
+
+    def test_editor_candidates_pass_the_query(self):
+        out, sent = _run(server.skill_editor_candidates, {("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False)},
+                         tree_uuid=TREE, q=" ad ")
+        assert sent[0][2] == {"q": "ad"}
+        assert out["data"]["candidates"][0] == {"user_id": 7, "name": "Ada Byron", "email": "ada@example.org"}
+        assert out["summary"] == "2 member(s) of the tree's owner can be added as editors."
+        assert "skill_editor_add" in " ".join(out["next_steps"])
+
+    def test_editor_candidates_reject_a_long_query(self):
+        out, _ = _run(server.skill_editor_candidates, {}, tree_uuid=TREE, q="x" * 101)
+        assert out["error"] == "q must be at most 100 characters."
+
+    def test_editor_add_resolves_the_email_among_candidates(self):
+        routes = {("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False), ("PUT", f"{EDITORS}/7"): Answer(204, None, False)}
+        out, sent = _run(server.skill_editor_add, routes, tree_uuid=TREE, email=" ADA@Example.org ")
+        assert [(m, e) for m, e, *_ in sent] == [("GET", EDITOR_CANDIDATES), ("PUT", f"{EDITORS}/7")]
+        assert sent[0][2] == {"q": "ada@example.org"}
+        assert sent[1][3] is None and sent[1][4] is True
+        assert out["data"] == {"tree_uuid": TREE, "user_id": 7, "name": "Ada Byron", "email": "ada@example.org"}
+        assert out["summary"] == "Ada Byron (ada@example.org) is now an editor of this tree."
+        steps = " ".join(out["next_steps"])
+        assert "never decides what the members" in steps and "skill_editors_list" in steps
+
+    def test_editor_add_with_no_match_says_people_are_named_among_the_owners_members(self):
+        out, sent = _run(server.skill_editor_add, {("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False)},
+                         tree_uuid=TREE, email="nobody@example.org")
+        assert len(sent) == 1
+        assert out["error"] == ("No member of the tree's owner with the email nobody@example.org can be added. "
+                                "Editors are named among the owner's members, and someone who is already an "
+                                "editor is not offered again. skill_editors_list shows the current editors and "
+                                "skill_editor_candidates searches the members.")
+
+    def test_editor_add_with_two_matches_lists_them_and_sends_nothing(self):
+        twice = {"candidates": [{"userId": 7, "name": "Ada Byron", "email": "ada@example.org"},
+                                {"userId": 9, "name": "Ada B.", "email": "ADA@example.org"}]}
+        out, sent = _run(server.skill_editor_add, {("GET", EDITOR_CANDIDATES): Answer(200, twice, False)},
+                         tree_uuid=TREE, email="ada@example.org")
+        assert len(sent) == 1
+        assert out["error"] == ("More than one member has the email ada@example.org: Ada Byron (ada@example.org), "
+                                "Ada B. (ADA@example.org). Nothing was sent. Ask the owner's administrator which "
+                                "account is meant.")
+
+    @pytest.mark.parametrize("email", ["", "ada", "x" * 101])
+    def test_editor_add_rejects_a_bad_email(self, email):
+        out, sent = _run(server.skill_editor_add, {}, tree_uuid=TREE, email=email)
+        assert out["error"] == "email must be an email address of at most 100 characters."
+        assert sent == []
+
+    def test_editor_remove_resolves_among_current_editors(self):
+        body = {"editors": [_person(7, "Ada Byron", "ada@example.org"), _person(8, "Adam Smith", "adam@example.org")]}
+        routes = {("GET", EDITORS): Answer(200, body, False), ("DELETE", f"{EDITORS}/8"): Answer(204, None, False)}
+        out, sent = _run(server.skill_editor_remove, routes, tree_uuid=TREE, email="Adam@example.org")
+        assert [(m, e) for m, e, *_ in sent] == [("GET", EDITORS), ("DELETE", f"{EDITORS}/8")]
+        assert sent[1][4] is True
+        assert out["summary"] == "Adam Smith (adam@example.org) is no longer an editor of this tree."
+        assert out["data"]["user_id"] == 8
+
+    def test_editor_remove_of_someone_who_is_not_an_editor_sends_nothing(self):
+        out, sent = _run(server.skill_editor_remove, {("GET", EDITORS): Answer(200, {"editors": []}, False)},
+                         tree_uuid=TREE, email="ada@example.org")
+        assert len(sent) == 1
+        assert out["error"] == ("ada@example.org is not an editor of this tree, so there is nothing to remove. "
+                                "skill_editors_list shows the editors.")
+
+    @pytest.mark.parametrize("tool,args", [("skill_editors_list", {}), ("skill_editor_candidates", {}),
+                                           ("skill_editor_add", {"email": "ada@example.org"}),
+                                           ("skill_editor_remove", {"email": "ada@example.org"})])
+    def test_editor_tools_on_a_private_tree_say_not_applicable(self, tool, args):
+        routes = {("GET", EDITORS): NOT_APPLICABLE, ("GET", EDITOR_CANDIDATES): NOT_APPLICABLE}
+        out, _ = _run(getattr(server, tool), routes, tree_uuid=TREE, **args)
+        assert out["status"] == 409 and out["reason"] == "not_applicable"
+        assert out["error"] == "Private and public skill trees have no editors."
+        assert out["next_steps"] == ["Editors exist for organization and group trees only. A private tree is yours "
+                                     "alone and a public tree is changed by its managers. skills_catalog shows each "
+                                     "tree's owner_kind."]
+
+    def test_editor_refusals_name_the_next_tool(self):
+        out, _ = _run(server.skill_editors_list, {("GET", EDITORS): _refused(403)}, tree_uuid=TREE)
+        assert out["next_steps"] == ["Only a tree manager sees or changes editors. skills_catalog shows can_manage "
+                                     "for each tree."]
+        out, _ = _run(server.skill_editors_list, {("GET", EDITORS): _refused(404)}, tree_uuid=TREE)
+        assert out["next_steps"] == ["This account cannot read that tree. skills_catalog shows the trees it can."]
+        routes = {("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False),
+                  ("PUT", f"{EDITORS}/7"): _refused(400, None, "An editor must be a member of the tree's owner.")}
+        out, _ = _run(server.skill_editor_add, routes, tree_uuid=TREE, email="ada@example.org")
+        assert out["next_steps"] == ["The person must be a member of the organization or group that owns the tree. "
+                                     "skill_editor_candidates searches the members who can be added."]
+
+    def test_a_lost_editor_change_says_how_to_check_and_that_a_repeat_is_safe(self):
+        lost = RequestFailed("timeout", "Foundry Connect did not answer.", True)
+        routes = {("GET", EDITOR_CANDIDATES): Answer(200, MEMBERS, False), ("PUT", f"{EDITORS}/7"): lost}
+        out, _ = _run(server.skill_editor_add, routes, tree_uuid=TREE, email="ada@example.org")
+        assert out["status"] is None
+        assert out["error"] == ("Foundry Connect did not answer. The change may have been made: skill_editors_list "
+                                "shows it, and sending the same call again is safe.")
+        assert out["next_steps"] == ["Foundry Connect gave no answer. skill_editors_list shows whether it went "
+                                     "through, and sending the same call again is safe."]
+
+
+class TestScopeManagers:
+    def test_scope_managers_list_shows_name_and_email(self):
+        body = {"managers": [_person(7, "Ada Byron", "ada@example.org")]}
+        out, _ = _run(server.skill_scope_managers_list, {("GET", ORG_MANAGERS): Answer(200, body, False)},
+                      scope_kind="organization", scope_id=ORG)
+        assert out["data"]["managers"][0]["email"] == "ada@example.org"
+        assert out["summary"] == "1 delegate(s) may set skill inclusion for this organization."
+        steps = " ".join(out["next_steps"])
+        assert "skill_scope_manager_add" in steps and "skill_scope_manager_remove" in steps
+
+    @pytest.mark.parametrize("kind,scope_id,managers,candidates",
+                             [("organization", ORG, ORG_MANAGERS, ORG_CANDIDATES), ("group", "4", GROUP_MANAGERS, GROUP_CANDIDATES)])
+    def test_scope_manager_add_uses_the_scope_candidates(self, kind, scope_id, managers, candidates):
+        routes = {("GET", candidates): Answer(200, MEMBERS, False), ("PUT", f"{managers}/7"): Answer(204, None, False)}
+        out, sent = _run(server.skill_scope_manager_add, routes, scope_kind=kind, scope_id=scope_id,
+                         email="Ada@example.org")
+        assert [(m, e) for m, e, *_ in sent] == [("GET", candidates), ("PUT", f"{managers}/7")]
+        assert sent[0][2] == {"q": "ada@example.org"} and sent[1][4] is True
+        assert out["summary"] == (f"Ada Byron (ada@example.org) may now set skill inclusion for this {kind} "
+                                  "(skill_set_inclusion).")
+
+    @pytest.mark.parametrize("kind,scope_id,managers", [("organization", ORG, ORG_MANAGERS), ("group", "4", GROUP_MANAGERS)])
+    def test_scope_manager_remove_resolves_among_current_managers(self, kind, scope_id, managers):
+        body = {"managers": [_person(7, "Ada Byron", "ada@example.org")]}
+        routes = {("GET", managers): Answer(200, body, False), ("DELETE", f"{managers}/7"): Answer(204, None, False)}
+        out, sent = _run(server.skill_scope_manager_remove, routes, scope_kind=kind, scope_id=scope_id,
+                         email="ada@example.org")
+        assert sent[1][0] == "DELETE" and sent[1][4] is True
+        assert out["summary"] == f"Ada Byron (ada@example.org) no longer sets skill inclusion for this {kind}."
+
+    def test_scope_manager_add_with_no_match_names_the_members_rule(self):
+        out, sent = _run(server.skill_scope_manager_add, {("GET", GROUP_CANDIDATES): Answer(200, MEMBERS, False)},
+                         scope_kind="group", scope_id="4", email="nobody@example.org")
+        assert len(sent) == 1
+        assert out["error"] == ("No member of this group with the email nobody@example.org can be made a "
+                                "delegate. Delegates are named among the members, and someone who already is "
+                                "one is not offered again. skill_scope_managers_list shows the current delegates.")
+
+    def test_scope_manager_remove_of_a_non_delegate_sends_nothing(self):
+        out, sent = _run(server.skill_scope_manager_remove, {("GET", ORG_MANAGERS): Answer(200, {"managers": []}, False)},
+                         scope_kind="organization", scope_id=ORG, email="ada@example.org")
+        assert len(sent) == 1
+        assert out["error"] == ("ada@example.org is not a delegate of this organization, so there is nothing to "
+                                "remove. skill_scope_managers_list shows the delegates.")
+
+    @pytest.mark.parametrize("tool", ["skill_scope_managers_list"])
+    def test_a_bad_scope_kind_raises(self, tool):
+        for kind in ("tree", "team", ""):
+            out, sent = _run(getattr(server, tool), {}, scope_kind=kind, scope_id=ORG)
+            assert out["error"] == "scope_kind must be one of organization, group."
+            assert sent == []
+
+    def test_a_bad_scope_id_raises(self):
+        out, _ = _run(server.skill_scope_managers_list, {}, scope_kind="group", scope_id="x")
+        assert out["error"] == "scope_id of a group must be the id skill_scopes_list answered for it."
+        out, _ = _run(server.skill_scope_manager_add, {}, scope_kind="organization", scope_id="x",
+                      email="ada@example.org")
+        assert "scope_id" in out["error"]
+
+    def test_scope_refusals_name_the_next_tool(self):
+        out, _ = _run(server.skill_scope_managers_list, {("GET", ORG_MANAGERS): _refused(403)},
+                      scope_kind="organization", scope_id=ORG)
+        assert out["next_steps"] == ["Only the owner side of an organization or group delegates: an organization "
+                                     "admin, the group owner or a site admin. skill_scopes_list shows can_delegate "
+                                     "for each scope."]
+        out, _ = _run(server.skill_scope_managers_list, {("GET", ORG_MANAGERS): _refused(404)},
+                      scope_kind="organization", scope_id=ORG)
+        assert out["next_steps"] == ["That organization or group is not a scope for this account: it may not exist, "
+                                     "or be inactive or system generated. skill_scopes_list shows the scopes this "
+                                     "account may use."]
+
+    def test_a_lost_scope_manager_change_says_how_to_check(self):
+        lost = RequestFailed("timeout", "Foundry Connect did not answer.", True)
+        body = {"managers": [_person(7, "Ada Byron", "ada@example.org")]}
+        routes = {("GET", ORG_MANAGERS): Answer(200, body, False), ("DELETE", f"{ORG_MANAGERS}/7"): lost}
+        out, _ = _run(server.skill_scope_manager_remove, routes, scope_kind="organization", scope_id=ORG,
+                      email="ada@example.org")
+        assert out["error"] == ("Foundry Connect did not answer. The change may have been made: "
+                                "skill_scope_managers_list shows it, and sending the same call again is safe.")

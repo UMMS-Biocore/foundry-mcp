@@ -18,7 +18,7 @@ def _listed_tools():
 
 def test_table_names_exactly_the_registered_tools():
     registered = set(_listed_tools())
-    assert len(registered) == 155
+    assert len(registered) == 162
     assert registered - set(TOOL_ANNOTATIONS) == set(), "tools missing from tool_annotations.py"
     assert set(TOOL_ANNOTATIONS) - registered == set(), "tool_annotations.py lists tools that do not exist"
 
@@ -64,6 +64,8 @@ def test_a_read_only_tool_is_never_destructive():
         "skill_tree_update",
         "skill_tree_delete",
         "skill_set_inclusion",
+        "skill_editor_remove",
+        "skill_scope_manager_remove",
     ],
 )
 def test_tools_that_delete_overwrite_or_stop_are_destructive(name):
@@ -114,3 +116,11 @@ def test_an_unclassified_tool_is_refused():
 def test_setting_inclusion_replaces_decisions_but_a_personal_switch_does_not():
     assert annotations_for("skill_set_inclusion").destructiveHint is True
     assert annotations_for("skill_set_active").destructiveHint is False
+
+
+def test_adding_a_person_writes_and_removing_one_is_destructive():
+    for name in ("skill_editor_add", "skill_scope_manager_add"):
+        annotations = annotations_for(name)
+        assert annotations.readOnlyHint is False and annotations.destructiveHint is False, name
+    for name in ("skill_editors_list", "skill_editor_candidates", "skill_scope_managers_list"):
+        assert annotations_for(name).readOnlyHint is True, name

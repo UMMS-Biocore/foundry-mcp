@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Changed
+- **`skill_create`** takes an optional `tree_uuid`. Left blank, it saves into
+  the caller's own private tree, which the first save makes. A person with more
+  than one private tree is told to choose one. `skills_catalog` and
+  `skills_browse` also answer `can_manage` and `head_commit` for a tree, and
+  `skills_browse` lists `broken_links`, the links hidden from readers because
+  their target is deleted or unreadable.
 - **`create_process`**, **`duplicate_process`** and **`create_pipeline`** send an
   `Idempotency-Key` header, one new key per tool call. A dropped connection, a
   timeout, a gateway 502 or 504, and the server's "still being saved" answer are
@@ -17,6 +23,24 @@
   server a retried save can create a second copy.
 
 ### Added
+- **Skill trees, inclusion and delegation** (17 tools). `skill_owners_list`
+  names the owners a tree may be made for. `skill_tree_create`,
+  `skill_tree_update`, `skill_tree_delete`, `skill_tree_restore` and
+  `skill_tree_deleted_list` make and keep a tree. `skill_inclusion_list`,
+  `skill_set_inclusion`, `skill_set_active` and `skill_scopes_list` show and
+  set which skills a tree, an organization or a group excludes or turns off by
+  default, and let a person switch a skill off for themselves. Excluded cannot
+  be switched on by a person.
+  `skill_editors_list`, `skill_editor_candidates`, `skill_editor_add` and
+  `skill_editor_remove` name the editors of an organization or group tree by
+  email. `skill_scope_managers_list`, `skill_scope_manager_add` and
+  `skill_scope_manager_remove` name the delegates who may set inclusion for an
+  organization or group. An email must match exactly one member, and an add or
+  a remove that already holds is answered like the first one, so a lost answer
+  is simply sent again. A tree editor does not decide what the members of a
+  group see. `get_started` gains a `share a skill tree` topic.
+  **Requirement:** needs a Foundry Connect version with skill trees, editors
+  and scope delegation.
 - **`skill_read`** passes through a skill's `children` (at most 40, with
   `children_truncated`), the `agents` it suggests, and a `kind` for each file
   (persona, template, code, text or other). The tool description and the server
