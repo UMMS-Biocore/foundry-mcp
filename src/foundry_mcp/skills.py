@@ -142,7 +142,34 @@ def _with_freshness(summary: str, response: dict) -> str:
 def _files(entries) -> list:
     if not isinstance(entries, list):
         return []
-    return [{"path": f.get("path"), "size": f.get("size")} for f in entries if isinstance(f, dict)]
+    out = []
+    for f in entries:
+        if not isinstance(f, dict):
+            continue
+        entry = {"path": f.get("path"), "size": f.get("size")}
+        if isinstance(f.get("kind"), str):
+            entry["kind"] = f["kind"]
+        out.append(entry)
+    return out
+
+
+def _node_row(c: dict) -> dict:
+    state = c.get("state") if isinstance(c.get("state"), dict) else {}
+    return {
+        "path": c.get("path"),
+        "name": c.get("name"),
+        "description": c.get("description"),
+        "type": c.get("type"),
+        "is_link": bool(c.get("isLink")),
+        "has_children": bool(c.get("hasChildren")),
+        "skill_uuid": c.get("skillUuid"),
+        "on": bool(state.get("on")),
+    }
+
+
+def _agents(entries) -> list:
+    return [{"name": a.get("name"), "use_for": a.get("useFor")}
+            for a in entries if isinstance(a, dict)]
 
 
 def _read_node(client, tree_uuid: str, path: str) -> dict:
@@ -166,6 +193,12 @@ def _read_node(client, tree_uuid: str, path: str) -> dict:
         "files_truncated": bool(response.get("filesTruncated")),
         **_freshness(response),
     }
+    # An older backend does not answer these: leave them out rather than guess.
+    if isinstance(response.get("children"), list):
+        data["children"] = [_node_row(c) for c in response["children"] if isinstance(c, dict)]
+        data["children_truncated"] = bool(response.get("childrenTruncated"))
+    if isinstance(response.get("agents"), list):
+        data["agents"] = _agents(response["agents"])
     steps = []
     if skill_uuid is None:
         summary = f"{data['path']} is a folder, not a skill: it has no SKILL.md of its own."
@@ -187,6 +220,11 @@ def _read_node(client, tree_uuid: str, path: str) -> dict:
                      "has no frontmatter, and that one gives the base_commit skill_update needs.")
         if data["has_children"]:
             steps.append(f"It holds nested skills: call skills_browse with path {data['path']}.")
+        if data.get("children"):
+            if data["children_truncated"]:
+                summary += " The list of skills inside is cut."
+            steps.append("This skill is a parent. Its body says when each child applies: open only the child that "
+                         "fits the goal with skill_read and its path, and do not read every child.")
     return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
 
 
@@ -342,17 +380,7 @@ def skills_browse(client, tree_uuid, path="", cursor=None, type=None) -> dict:
     for c in response.get("children") or []:
         if not isinstance(c, dict):
             continue
-        state = c.get("state") if isinstance(c.get("state"), dict) else {}
-        children.append({
-            "path": c.get("path"),
-            "name": c.get("name"),
-            "description": c.get("description"),
-            "type": c.get("type"),
-            "is_link": bool(c.get("isLink")),
-            "has_children": bool(c.get("hasChildren")),
-            "skill_uuid": c.get("skillUuid"),
-            "on": bool(state.get("on")),
-        })
+        children.append(_node_row(c))
     next_cursor = response.get("nextCursor") or None
     where = path if path else "the top of the tree"
     summary = f"{len(children)} entr{'y' if len(children) == 1 else 'ies'} at {where}."

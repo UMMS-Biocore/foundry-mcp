@@ -285,7 +285,9 @@ class CredentialsMiddleware:
 # What every client is told about this server when it connects.
 SERVER_INSTRUCTIONS = (
     "Foundry Connect keeps lab knowledge as skills. When a task might be covered by it, read "
-    "skills_catalog first, then walk a tree with skills_browse and read what fits with skill_read."
+    "skills_catalog first, then walk a tree with skills_browse and read what fits with skill_read. "
+    "A skill with children is a parent: read the parent first, then open only the child that fits the goal, "
+    "never every child."
 )
 
 
@@ -4111,6 +4113,13 @@ def skill_read(tree_uuid: str, path: str = "", skill_uuid: str = "", version: st
     or file, or with skill_uuid, it reads one file (SKILL.md unless file names
     another) at that version, the newest one by default. A deleted skill read
     with no version answers its last content and says it is deleted.
+
+    A skill that holds other skills is a parent. Its answer lists children
+    (name, path, type and description of each, at most 40; children_truncated
+    says more exist), the agents it suggests, and a kind for each file
+    (persona, template, code, text or other). Read the parent first, then open
+    only the child whose description fits the goal. Do not read every child.
+    Older servers leave children, agents and kind out.
 
     A binary file is named as binary and not shown. Text over 100000
     characters is cut and says truncated. stale true means the tree could not
