@@ -59,6 +59,7 @@ from . import hpc_apps as _hpc_apps
 from . import compute as _compute
 from . import knowledge as _knowledge
 from . import knowledge_notes as _knowledge_notes
+from . import skill_matching as _skill_matching
 from . import skill_trees as _skill_trees
 from . import skill_writes as _skill_writes
 from . import skills as _skills
@@ -4531,6 +4532,88 @@ def skill_tree_deleted_list() -> str:
         return json.dumps(_skill_trees.skill_tree_deleted_list(get_client()), indent=2)
     except Exception as e:
         logger.error(f"Error listing deleted skill trees: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_inclusion_list(tree_uuid: str) -> str:
+    """
+    List the inclusion decisions that apply to you on a skill tree: which
+    skills or folders the tree, your organizations and your groups exclude or
+    turn off by default, who set each and whether you may change it. A row
+    whose skill or folder no longer exists is marked orphaned. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_inclusion_list(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill inclusion: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_set_inclusion(tree_uuid: str, path: str, state: str, scope_kind: str = "tree",
+                        scope_id: str = "") -> str:
+    """
+    Decide whether a skill, a folder or the whole tree is included, excluded
+    or off by default for a scope: the tree itself, an organization or a
+    group. included removes the decision, which also clears an orphaned one.
+    You need the right to decide for that scope: skill_scopes_list shows the
+    organizations and groups you may use. Confirm with the user first, because
+    it changes what every member of the scope sees.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        path: The skill or folder path, such as lab/qc. Blank is the whole tree.
+        state: included, excluded or off_by_default.
+        scope_kind: tree (the default), organization or group.
+        scope_id: The organization uuid or group id from skill_scopes_list. Blank for the tree scope.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_set_inclusion(get_client(), tree_uuid, path, state, scope_kind,
+                                                              scope_id), indent=2)
+    except Exception as e:
+        logger.error(f"Error setting skill inclusion: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_set_active(tree_uuid: str, active: str, path: str = "") -> str:
+    """
+    Switch a skill, a folder or a whole tree on or off for yourself only.
+    reset removes your switch. A skill a scope excluded cannot be switched on.
+    Answers whether it is on for you now and, when it is not, the decisions
+    that keep it off.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        active: on, off or reset.
+        path: The skill or folder path. Blank is the whole tree.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_set_active(get_client(), tree_uuid, active, path), indent=2)
+    except Exception as e:
+        logger.error(f"Error switching a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_scopes_list(q: str = "") -> str:
+    """
+    List the organizations and groups you may set skill inclusion for, and
+    whether you are on the owner side of each (can_delegate). Needs no tree.
+    At most 50 are listed, with truncated true when more matched: narrow them
+    with q. Read only.
+
+    Args:
+        q: Optional. A part of the organization or group name.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_scopes_list(get_client(), q), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill scopes: {e}")
         return _skill_error(e)
 
 
