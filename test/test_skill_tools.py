@@ -113,6 +113,33 @@ class TestSkillRead:
         assert "only the child that fits" in steps
         assert "cut" in out["summary"]
 
+    def _parent(self, children=None, truncated=False, with_children=True):
+        node = _node()
+        node["node"]["hasChildren"] = True
+        if with_children:
+            node["children"] = children if children is not None else [{
+                "path": "lab/qc/reads", "name": "reads", "description": "d", "type": "skill",
+                "isLink": False, "hasChildren": False, "skillUuid": SKILL, "state": _state(),
+            }]
+            node["childrenTruncated"] = truncated
+        out, _ = _run(server.skill_read, {NODE: _ok(node)}, tree_uuid=TREE, path="lab/qc")
+        return " ".join(out["next_steps"])
+
+    def test_parent_with_inline_children_does_not_say_to_browse(self):
+        steps = self._parent()
+        assert "only the child that fits" in steps
+        assert "skills_browse" not in steps
+
+    def test_truncated_children_still_point_at_browse_for_the_rest(self):
+        steps = self._parent(truncated=True)
+        assert "only the child that fits" in steps
+        assert "skills_browse" in steps
+
+    def test_older_backend_with_has_children_still_points_at_browse(self):
+        steps = self._parent(with_children=False)
+        assert "skills_browse" in steps
+        assert "only the child that fits" not in steps
+
     def test_older_backend_without_children_still_reads(self):
         out, _ = _run(server.skill_read, {NODE: _ok(_node())}, tree_uuid=TREE, path="lab/qc")
         data = out["data"]

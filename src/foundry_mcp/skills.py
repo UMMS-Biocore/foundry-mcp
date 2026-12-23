@@ -218,13 +218,14 @@ def _read_node(client, tree_uuid: str, path: str) -> dict:
         steps.append(f"Call skill_versions with skill_uuid {skill_uuid} for its history.")
         steps.append(f'Before a change, call skill_read with skill_uuid {skill_uuid} and file="SKILL.md": this answer '
                      "has no frontmatter, and that one gives the base_commit skill_update needs.")
-        if data["has_children"]:
-            steps.append(f"It holds nested skills: call skills_browse with path {data['path']}.")
         if data.get("children"):
-            if data["children_truncated"]:
-                summary += " The list of skills inside is cut."
             steps.append("This skill is a parent. Its body says when each child applies: open only the child that "
                          "fits the goal with skill_read and its path, and do not read every child.")
+            if data["children_truncated"]:
+                summary += " The list of skills inside is cut."
+                steps.append(f"The list of children is cut: call skills_browse with path {data['path']} for the rest.")
+        elif data["has_children"]:
+            steps.append(f"It holds nested skills: call skills_browse with path {data['path']}.")
     return envelope(summary=_with_freshness(summary, response), data=data, next_steps=steps)
 
 
