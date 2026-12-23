@@ -1,4 +1,4 @@
-"""Tests for upload_file: an unknown report folder is refused before any upload."""
+"""Tests for upload_file: a refused upload comes back as an error, never as a success."""
 import base64
 import json
 from unittest.mock import MagicMock, patch
@@ -8,12 +8,8 @@ from src.foundry_mcp import server
 CONTENT = base64.b64encode(b"hello").decode()
 
 
-def _client(dirs=None, dirs_error=None, upload_result=None, upload_error=None):
+def _client(upload_result=None, upload_error=None):
     c = MagicMock()
-    if dirs_error is not None:
-        c.reports.get_report_dirs.side_effect = dirs_error
-    else:
-        c.reports.get_report_dirs.return_value = dirs
     if upload_error is not None:
         c.reports.upload_report_file.side_effect = upload_error
     else:
@@ -26,41 +22,31 @@ def _upload(client, remote_dir="fastqc"):
         return json.loads(server.upload_file("12589", "notes.txt", CONTENT, remote_dir))
 
 
-def test_unknown_dir_is_refused_without_uploading():
-    client = _client(dirs=["fastqc", "multiqc"])
-    out = _upload(client, "preview-check")
-    assert "preview-check" in out["error"]
-    assert out["valid_dirs"] == ["fastqc", "multiqc"]
-    assert out["hint"]
-    client.reports.upload_report_file.assert_not_called()
+def test_success_answer_is_returned_as_is():
+    out = _upload(_client())
+    assert out == {"success": True, "message": "ok"}
 
 
-def test_case_differs_is_refused():
-    client = _client(dirs=["fastqc"])
-    assert "error" in _upload(client, "FastQC")
-    client.reports.upload_report_file.assert_not_called()
+def test_success_false_becomes_an_error_with_the_server_message():
+    msg = '"preview-check" is not an upload folder of this report. Valid folders: fastqc, multiqc.'
+    out = _upload(_client(upload_result={"success": False, "message": msg, "file_id": None}), "preview-check")
+    assert out["error"] == msg
+    assert out["success"] is False
+    assert "get_report_dirs" in out["hint"]
 
 
-def test_known_dir_uploads():
-    client = _client(dirs=["fastqc", "multiqc"])
-    out = _upload(client, "fastqc")
-    assert out["success"] is True
-    client.reports.upload_report_file.assert_called_once()
-
-
-def test_dirs_lookup_failure_falls_through_to_upload():
-    client = _client(dirs_error=RuntimeError("boom"))
-    out = _upload(client, "fastqc")
-    assert out["success"] is True
-    client.reports.upload_report_file.assert_called_once()
-
-
-def test_backend_error_answer_is_an_error():
-    client = _client(dirs=["fastqc"], upload_result={"success": False, "message": "refused"})
-    out = _upload(client)
+def test_error_key_is_kept_as_an_error():
+    out = _upload(_client(upload_result={"error": "refused"}))
     assert out["error"] == "refused"
+    assert "hint" in out
 
 
-def test_upload_exception_is_an_error():
-    client = _client(dirs=["fastqc"], upload_error=RuntimeError("400 bad"))
-    assert "400 bad" in _upload(client)["error"]
+def test_exception_becomes_an_error():
+    out = _upload(_client(upload_error=RuntimeError("boom")))
+    assert out == {"error": "boom"}
+
+
+def test_upload_sends_the_folder_unchanged():
+    client = _client()
+    _upload(client, "multiqc")
+    assert client.reports.upload_report_file.call_args.kwargs["dir"] == "multiqc"
