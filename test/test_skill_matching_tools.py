@@ -454,8 +454,8 @@ class TestScopeManagers:
                       email="gone@example.org")
         assert out["error"] == ("No delegate and no member of this organization has the email gone@example.org, so "
                                 "there is nothing to remove. skill_scope_managers_list shows the delegates. A "
-                                "delegate who left the organization or was deactivated no longer appears and holds "
-                                "no rights while outside it. An administrator can remove that row in the web app.")
+                                "delegate who left the organization no longer appears and holds no delegate "
+                                "rights while outside it, but this tool cannot remove their row.")
 
     @pytest.mark.parametrize("tool,extra", [("skill_scope_managers_list", {}),
                                             ("skill_scope_manager_add", {"email": "ada@example.org"}),

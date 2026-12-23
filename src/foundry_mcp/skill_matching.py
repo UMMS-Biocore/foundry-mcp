@@ -465,6 +465,6 @@ def skill_scope_manager_remove(client, scope_kind, scope_id, email) -> dict:
         f"no longer sets skill inclusion for this {kind}.", f"is not a delegate of this {kind}",
         f"No delegate and no member of this {kind} has the email {email}, so there is nothing to remove. "
         "skill_scope_managers_list shows the delegates. A delegate who left the "
-        f"{kind} or was deactivated no longer appears and holds no rights while outside it. An administrator can "
-        "remove that row in the web app.",
+        f"{kind} no longer appears and holds no delegate rights while outside it, but this tool cannot remove "
+        "their row.",
         ["skill_scope_managers_list shows the delegates now."])

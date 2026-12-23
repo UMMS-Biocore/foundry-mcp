@@ -4647,7 +4647,7 @@ def skill_editors_list(tree_uuid: str) -> str:
     try:
         return json.dumps(_skill_matching.skill_editors_list(get_client(), tree_uuid), indent=2)
     except Exception as e:
-        logger.error(f"Error listing skill editors: {e}")
+        logger.error(f"Error listing skill editors: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -4665,7 +4665,7 @@ def skill_editor_candidates(tree_uuid: str, q: str = "") -> str:
     try:
         return json.dumps(_skill_matching.skill_editor_candidates(get_client(), tree_uuid, q), indent=2)
     except Exception as e:
-        logger.error(f"Error listing skill editor candidates: {e}")
+        logger.error(f"Error listing skill editor candidates: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -4726,7 +4726,7 @@ def skill_scope_managers_list(scope_kind: str, scope_id: str) -> str:
     try:
         return json.dumps(_skill_matching.skill_scope_managers_list(get_client(), scope_kind, scope_id), indent=2)
     except Exception as e:
-        logger.error(f"Error listing scope managers: {e}")
+        logger.error(f"Error listing scope managers: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -4760,9 +4760,8 @@ def skill_scope_manager_remove(scope_kind: str, scope_id: str, email: str) -> st
     (skill_scope_managers_list). Decisions they already set stay. Needs the
     owner side. Confirm with the user first. Removing someone who is a member
     but no delegate answers success and changes nothing (changed false). A
-    delegate who left the scope or was deactivated no longer appears and holds
-    no rights while outside it, so this tool cannot name them: an
-    administrator can remove that row in the web app.
+    delegate who left the scope no longer appears and holds no delegate rights
+    while outside it, but this tool cannot remove their row.
 
     Args:
         scope_kind: organization or group.
