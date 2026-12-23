@@ -1332,6 +1332,22 @@ def upload_file(report_id: str, file_name: str, file_content_base64: str, remote
             "hint": "Check your Foundry Connect credentials"
         }, indent=2)
     
+    # Refuse an unknown folder before sending any bytes. If the lookup itself fails, go on with
+    # the upload: the server checks the folder too and answers with its own error.
+    try:
+        valid_dirs = via_client.reports.get_report_dirs(report_id)
+    except Exception as e:
+        logger.warning(f"Could not check report directories before upload: {e}")
+        valid_dirs = None
+    if isinstance(valid_dirs, dict):
+        valid_dirs = valid_dirs.get("directories")
+    if isinstance(valid_dirs, list) and remote_dir.strip().rstrip("/") not in valid_dirs:
+        return json.dumps({
+            "error": f"remote_dir '{remote_dir}' is not an upload folder of report {report_id}",
+            "valid_dirs": valid_dirs,
+            "hint": "Pick one of valid_dirs (case sensitive), or call get_report_dirs(report_id)"
+        }, indent=2)
+
     # Use TemporaryDirectory context manager for automatic cleanup
     # Each call gets a unique directory - safe for concurrent access
     try:
@@ -1352,6 +1368,11 @@ def upload_file(report_id: str, file_name: str, file_content_base64: str, remote
             )
             
             result = serialize_response(response)
+            # An error answer is an error, never a success.
+            if isinstance(result, dict) and (result.get("error") or result.get("success") is False):
+                if not result.get("error"):
+                    result = {"error": result.get("message") or "Upload failed", **result}
+                return json.dumps(result, indent=2)
             return json.dumps(result, indent=2)
             
     except Exception as e:
