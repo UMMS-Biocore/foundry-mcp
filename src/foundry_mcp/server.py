@@ -8204,14 +8204,21 @@ def list_all_processes(search: str = None, limit: int = 50, offset: int = 0) -> 
 def get_process_details(process_id: str) -> str:
     """
     Get detailed information about a specific process/pipeline by ID.
-    Returns complete process configuration, scripts, parameters, and metadata.
+    Returns complete process configuration, scripts, parameters, and metadata,
+    including its resource fields (gpus, gpu_memory_gb, cpus, memory_gb,
+    time_min) when the server returns them.
     """
     try:
         via_client = get_client()
         logger.info(f"Getting details for process {process_id}")
-        process = via_client.process.get_process(process_id)
-        result = serialize_response(process)
+        # Read the raw answer: the SDK response model drops gpus, gpu_memory_gb,
+        # cpus, memory_gb and time_min.
+        raw = via_client.call(method="GET", endpoint=f"/api/v1/process/{process_id}")
+        process = _validated_process(raw)
+        result = _with_process_resources(serialize_response(process), raw)
         return json.dumps(result, indent=2)
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error getting process details: {e}")
         return json.dumps({"error": str(e)})
@@ -8499,17 +8506,71 @@ def create_process_config(
         return json.dumps({"error": str(e)})
 
 
+_PROCESS_RESOURCE_FIELDS = ("gpus", "gpu_memory_gb", "cpus", "memory_gb", "time_min")
+_PROCESS_RESOURCE_NULLABLE = ("gpu_memory_gb", "cpus", "memory_gb", "time_min")
+
+
+def _with_process_resources(result, raw):
+    """Add the resource fields the API answered to a serialized process, which the SDK model drops."""
+    if isinstance(result, dict) and isinstance(raw, dict):
+        for name in _PROCESS_RESOURCE_FIELDS:
+            if name in raw:
+                result[name] = raw[name]
+    return result
+
+
+def _process_resources(process_data: dict) -> dict:
+    """
+    The resource fields of a process request (gpus, gpu_memory_gb, cpus,
+    memory_gb, time_min), exactly as given. The SDK's ProcessConfig has no such
+    fields and drops them, so they are lifted out before validation and put
+    back on the body. A field left out stays out, so the server keeps the
+    stored value on update. A null (except gpus) is kept: it clears the value.
+    Raises ValueError for a value the server would refuse.
+    """
+    found = {}
+    for name in _PROCESS_RESOURCE_FIELDS:
+        if name not in process_data:
+            continue
+        value = process_data[name]
+        if value is None and name in _PROCESS_RESOURCE_NULLABLE:
+            found[name] = None
+            continue
+        minimum = 0 if name == "gpus" else 1
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{name} must be an integer of at least {minimum}" + (" or null" if name in _PROCESS_RESOURCE_NULLABLE else ""))
+        found[name] = value
+    return found
+
+
+def _process_resources_or_error(process_data: dict):
+    """(resources, None), or (None, a JSON error string) for an invalid value."""
+    try:
+        return _process_resources(process_data), None
+    except ValueError as e:
+        return None, json.dumps({"error": f"Invalid process configuration: {e}"}, indent=2)
+
+
 @_tool()
 def create_process(process_data: dict) -> str:
     """
     Create a new custom process/pipeline.
     Requires complete process configuration including scripts and parameters.
     Use the output from create_process_config as the process_data input.
+
+    Optional resource fields in process_data: gpus (integer, 0 or more; omitted
+    stores 0), gpu_memory_gb (the memory each requested GPU must have, or
+    null), cpus, memory_gb and time_min (defaults each task requests, or null).
+    A process with gpus above 0 gets the GPU cluster option and runs with GPU
+    access.
     """
     try:
         via_client = get_client()
         logger.info(f"Creating process: {process_data.get('name', 'unnamed')}")
-        
+
+        resources, resource_error = _process_resources_or_error(process_data)
+        if resource_error:
+            return resource_error
         cleaned_data = remove_none(process_data)
 
         # Import ProcessConfig model from SDK
@@ -8530,10 +8591,10 @@ def create_process(process_data: dict) -> str:
         try:
             body = _keyed_save(
                 "POST", "/api/v1/process",
-                process_config.model_dump(mode="json", exclude_none=True, by_alias=True),
+                {**process_config.model_dump(mode="json", exclude_none=True, by_alias=True), **resources},
             )
             process = _validated_process(body)
-            result = serialize_response(process)
+            result = _with_process_resources(serialize_response(process), body)
             return json.dumps(result, indent=2)
         except ToolError:
             raise
@@ -8582,10 +8643,24 @@ def update_process(process_id: str, process_data: dict) -> str:
     administrator, whom the server already lets update any process. An admin
     update keeps the owner and reports it as updated_as_admin_for_owner_id.
     Otherwise use duplicate_process to create your own copy instead.
+
+    Required in process_data: name, summary, menuGroupId, script and
+    permissionSettings (take them from get_process_details). Ports and
+    revisionComment may be left out.
+
+    Resource fields, all optional: gpus (integer, 0 or more), gpu_memory_gb
+    (memory each requested GPU must have, or null), cpus, memory_gb, time_min
+    (task defaults, or null). A field left out keeps the stored value; null
+    clears gpu_memory_gb, cpus, memory_gb or time_min. To change only the GPU
+    settings, send the required fields unchanged plus gpus and gpu_memory_gb.
     """
     try:
         via_client = get_client()
         logger.info(f"Updating process {process_id}")
+
+        resources, resource_error = _process_resources_or_error(process_data)
+        if resource_error:
+            return resource_error
 
         # --- Ownership guard: fetch process and verify before updating ---
         try:
@@ -8671,8 +8746,12 @@ def update_process(process_id: str, process_data: dict) -> str:
 
         # --- Perform the update ---
         try:
-            updated = via_client.process.update_process(process_id, process_config)
-            result = serialize_response(updated)
+            # Sent directly, not through the SDK's update_process: that dumps
+            # the model and so drops the resource fields.
+            put_body = {**process_config.model_dump(mode="json", exclude_none=True, by_alias=True), **resources}
+            raw = via_client.call("PUT", f"/api/v1/process/{process_id}", data=put_body)
+            updated = _validated_process(raw)
+            result = _with_process_resources(serialize_response(updated), raw)
             if isinstance(result, dict):
                 result["port_changes"] = port_changes
                 if updated_as_admin_for is not None:
