@@ -8211,14 +8211,21 @@ def get_process_details(process_id: str) -> str:
     try:
         via_client = get_client()
         logger.info(f"Getting details for process {process_id}")
+        try:
+            process_id = _process_id_path(process_id)
+        except ValueError as e:
+            return json.dumps({"error": str(e)})
         # Read the raw answer: the SDK response model drops gpus, gpu_memory_gb,
         # cpus, memory_gb and time_min.
         raw = via_client.call(method="GET", endpoint=f"/api/v1/process/{process_id}")
-        process = _validated_process(raw)
-        result = _with_process_resources(serialize_response(process), raw)
+        try:
+            result = serialize_response(_validated_process_read(raw))
+        except Exception as e:
+            # The SDK model could not read the answer: return the raw process.
+            logger.warning(f"Process {process_id} did not match the SDK model ({type(e).__name__}); returning it as stored")
+            result = serialize_response(raw)
+        result = _with_process_resources(result, raw)
         return json.dumps(result, indent=2)
-    except ToolError:
-        raise
     except Exception as e:
         logger.error(f"Error getting process details: {e}")
         return json.dumps({"error": str(e)})
@@ -8326,6 +8333,14 @@ def _validated_process(body):
         return TypeAdapter(ProcessResponse).validate_python(body)
     except Exception as e:
         raise _saved_but_unreadable(f"its answer could not be read ({type(e).__name__})", body) from e
+
+
+def _validated_process_read(body):
+    """The SDK's ProcessResponse for a process that was read. Raises the plain validation error."""
+    from pydantic import TypeAdapter
+    from viafoundry.models.domain.process import ProcessResponse
+
+    return TypeAdapter(ProcessResponse).validate_python(body)
 
 
 def _keyed_save(method: str, endpoint: str, data: dict = None):
@@ -8508,6 +8523,16 @@ def create_process_config(
 
 _PROCESS_RESOURCE_FIELDS = ("gpus", "gpu_memory_gb", "cpus", "memory_gb", "time_min")
 _PROCESS_RESOURCE_NULLABLE = ("gpu_memory_gb", "cpus", "memory_gb", "time_min")
+# The server's maxima (common/src/api/processResources.ts and appGpu.ts).
+_PROCESS_RESOURCE_MAX = {"gpus": 16, "gpu_memory_gb": 1024, "cpus": 1024, "memory_gb": 4096, "time_min": 43200}
+
+
+def _process_id_path(process_id) -> str:
+    """The process id as digits, safe to put in a URL path. Raises ValueError for anything else."""
+    text = str(process_id).strip() if process_id is not None else ""
+    if not re.fullmatch(r"[0-9]+", text):
+        raise ValueError("process_id must be a number (digits only)")
+    return text
 
 
 def _with_process_resources(result, raw):
@@ -8537,8 +8562,9 @@ def _process_resources(process_data: dict) -> dict:
             found[name] = None
             continue
         minimum = 0 if name == "gpus" else 1
-        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-            raise ValueError(f"{name} must be an integer of at least {minimum}" + (" or null" if name in _PROCESS_RESOURCE_NULLABLE else ""))
+        maximum = _PROCESS_RESOURCE_MAX[name]
+        if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+            raise ValueError(f"{name} must be an integer from {minimum} to {maximum}" + (" or null" if name in _PROCESS_RESOURCE_NULLABLE else ""))
         found[name] = value
     return found
 
@@ -8658,9 +8684,10 @@ def update_process(process_id: str, process_data: dict) -> str:
         via_client = get_client()
         logger.info(f"Updating process {process_id}")
 
-        resources, resource_error = _process_resources_or_error(process_data)
-        if resource_error:
-            return resource_error
+        try:
+            process_id = _process_id_path(process_id)
+        except ValueError as e:
+            return json.dumps({"error": str(e)}, indent=2)
 
         # --- Ownership guard: fetch process and verify before updating ---
         try:
@@ -8670,6 +8697,8 @@ def update_process(process_id: str, process_data: dict) -> str:
             if not isinstance(existing_data, dict):
                 raise ValueError("unexpected response when reading the process")
             process_owner_id = existing_data.get("owner_id")
+            if process_owner_id is None or str(existing_data.get("id")) != process_id:
+                raise ValueError("the server's answer does not name this process and its owner")
             process_name = existing_data.get("name", "unknown")
             last_modified_by = existing_data.get("last_modified_user", "unknown")
             logger.info(f"Process '{process_name}' (id={process_id}) owned by user_id={process_owner_id}, last modified by {last_modified_by}")
@@ -8713,6 +8742,9 @@ def update_process(process_id: str, process_data: dict) -> str:
             }, indent=2)
 
         # --- Validate and clean process_data ---
+        resources, resource_error = _process_resources_or_error(process_data)
+        if resource_error:
+            return resource_error
         cleaned_data = remove_none(process_data)
 
         from viafoundry.models.domain.process import ConfigParameter, ProcessConfig
@@ -8757,6 +8789,8 @@ def update_process(process_id: str, process_data: dict) -> str:
                 if updated_as_admin_for is not None:
                     result["updated_as_admin_for_owner_id"] = updated_as_admin_for
             return json.dumps(result, indent=2)
+        except ToolError:
+            raise
         except Exception as e:
             error_details = {
                 "error": str(e),
@@ -8769,6 +8803,8 @@ def update_process(process_id: str, process_data: dict) -> str:
             logger.error(f"Error updating process: {error_details}")
             return json.dumps(error_details, indent=2)
 
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error updating process: {e}")
         return json.dumps({"error": str(e)})
