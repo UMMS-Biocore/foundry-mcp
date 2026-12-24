@@ -292,3 +292,28 @@ class TestGetRunLogFailedTasks:
         parsed, _ = self._run([{"name": ".command.err", "content": "Traceback\nboom\n"}])
         assert "failed_tasks" not in parsed["data"]
         assert parsed["summary"].startswith("Showing the tail of '.command.err'")
+
+
+class TestRunLogExplanation:
+    """The server may explain a known failure on a log entry."""
+
+    _WHY = "Your run environment loads Java 20. Load an older Java."
+
+    def _call(self, logs):
+        with patch.object(server, "get_client", return_value=_client(logs)):
+            return json.loads(server.get_run_log("7"))
+
+    def test_the_explanation_comes_first_and_is_in_data(self):
+        parsed = self._call([
+            {"name": "log.txt", "content": "class file version 64\n", "explanation": self._WHY},
+            {"name": "err.log", "content": "x" * 500},
+        ])
+        assert parsed["summary"].startswith(self._WHY)
+        assert parsed["data"]["explanation"] == self._WHY
+        assert parsed["data"]["log_tail"]
+
+    def test_without_one_the_answer_has_no_such_key(self):
+        for extra in ({}, {"explanation": None}, {"explanation": ""}, {"explanation": 5}):
+            parsed = self._call([{"name": "log.txt", "content": "ordinary failure\n", **extra}])
+            assert "explanation" not in parsed["data"], extra
+            assert parsed["summary"].startswith("Showing the tail"), extra
