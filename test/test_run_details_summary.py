@@ -177,3 +177,37 @@ class TestGetRunDetailsFields:
         doc = server.get_run_details.__doc__
         for key in ("inputs", "processOptions", "advancedSettings", "runEnvironment"):
             assert key in doc
+
+
+class TestGetRunDetailsHidesEnvironmentVariables:
+    """A run environment's stored variables never reach the tool output."""
+
+    def _details(self):
+        env = {"id": 7, "name": "cluster", "runCommand": "module load java", "variable": "STORED-A", "bashVariable": "STORED-B"}
+        return {**_DETAILS, "runEnvironment": {"selectedId": 7, "availableList": [env, {**env, "id": 8}]}}
+
+    def _call(self, details, **kwargs):
+        with patch.object(server, "get_client", return_value=_client(details)):
+            return server.get_run_details("123", **kwargs)
+
+    def test_neither_path_returns_them(self):
+        for kwargs in ({"verbose": True}, {"fields": ["runEnvironment"]}, {"fields": "runEnvironment"}, {}):
+            raw = self._call(self._details(), **kwargs)
+            assert "STORED-" not in raw, kwargs
+            assert "bashVariable" not in raw, kwargs
+
+    def test_the_other_environment_fields_stay(self):
+        expected = {"id": 7, "name": "cluster", "runCommand": "module load java"}
+        for kwargs in ({"verbose": True}, {"fields": ["runEnvironment"]}):
+            env = json.loads(self._call(self._details(), **kwargs))["runEnvironment"]
+            assert env == {"selectedId": 7, "availableList": [expected, {**expected, "id": 8}]}
+
+    def test_a_missing_or_empty_environment_is_returned_as_it_is(self):
+        for value in (None, {}, {"selectedId": None, "availableList": None}):
+            parsed = json.loads(self._call({**_DETAILS, "runEnvironment": value}, verbose=True))
+            assert parsed["runEnvironment"] == value
+
+    def test_an_input_named_variable_is_kept(self):
+        details = {**self._details(), "inputs": [{"name": "variable", "type": "input", "variable": "x"}]}
+        parsed = json.loads(self._call(details, verbose=True))
+        assert parsed["inputs"][0]["variable"] == "x"

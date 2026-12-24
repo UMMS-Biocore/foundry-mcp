@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+- **`get_run_details`** no longer returns the stored variables of a run
+  environment (`variable` and `bashVariable`) with `verbose=True` or
+  `fields=["runEnvironment"]`. Every other field is unchanged.
 - **`create_process`** and **`update_process`** pass `gpus`, `gpu_memory_gb`,
   `cpus`, `memory_gb` and `time_min` to the API. The SDK models dropped them, so
   a process created with GPUs was stored with none. A field left out keeps the
