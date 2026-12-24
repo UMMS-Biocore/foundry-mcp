@@ -59,6 +59,8 @@ from . import hpc_apps as _hpc_apps
 from . import compute as _compute
 from . import knowledge as _knowledge
 from . import knowledge_notes as _knowledge_notes
+from . import skill_matching as _skill_matching
+from . import skill_trees as _skill_trees
 from . import skill_writes as _skill_writes
 from . import skills as _skills
 
@@ -4091,6 +4093,14 @@ def save_knowledge_note(
         return _knowledge_error(e)
 
 
+def _people_log(e: Exception) -> str:
+    """What a log line may say about a failed editor or delegate call: the type, and for a refusal its status and
+    reason. The message can carry an email, so it stays in the tool response only."""
+    if isinstance(e, _skills.SkillRefused):
+        return f"{type(e).__name__} status={e.status} reason={e.reason}"
+    return type(e).__name__
+
+
 def _skill_error(e: Exception) -> str:
     """A skill tool's error. A refusal keeps the server's status, reason and
     details, and says what to call next."""
@@ -4248,13 +4258,16 @@ def skill_deleted_list(tree_uuid: str) -> str:
 
 
 @_tool()
-def skill_create(tree_uuid: str, path: str, files: list[dict], change_id: str = "") -> str:
+def skill_create(path: str, files: list[dict], tree_uuid: str = "", change_id: str = "") -> str:
     """
     Create a skill: a folder of a skill tree with a SKILL.md and, if wanted,
     supporting files. Confirm the path and the text with the user first.
 
-    You need a tree you may change: can_write is true in skills_browse. If no
-    tree has it, tell the user, since these tools cannot make a tree yet.
+    Leave tree_uuid blank to save into the caller's own private tree, which the
+    first save makes. A person with several private trees is asked to choose
+    one: the refusal lists them, and you call again with that tree_uuid. To
+    save into another tree you need one you may change: can_write is true in
+    skills_browse.
     Every folder above the path must already be a skill: for lab/qc, create
     lab first.
 
@@ -4273,9 +4286,9 @@ def skill_create(tree_uuid: str, path: str, files: list[dict], change_id: str = 
     never created twice. Leave it blank for a new change.
 
     Args:
-        tree_uuid: The skill tree uuid, from skills_catalog.
         path: Where the skill goes, such as lab/qc: lower case letters, digits and '-'.
         files: The files, each {"path": "SKILL.md", "content": "<text>"}. SKILL.md is required. At most 200.
+        tree_uuid: Optional. The skill tree uuid, from skills_catalog. Blank saves into your private tree and makes it on the first save.
         change_id: Optional. The change_id of an earlier call to retry.
     """
     try:
@@ -4414,6 +4427,358 @@ def skill_revert(tree_uuid: str, skill_uuid: str, version: str = "", path: str =
         return json.dumps(result, indent=2)
     except Exception as e:
         logger.error(f"Error reverting a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_owners_list(q: str = "") -> str:
+    """
+    List the owners this account may make a skill tree for: itself (a private
+    tree), the organizations it administers, the groups it owns, and public
+    for a site administrator. At most 50 are listed, with truncated true when
+    more matched: narrow them with q. Read only.
+
+    Args:
+        q: Optional. A part of the owner's name.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_owners_list(get_client(), q), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill tree owners: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_create(owner_kind: str, owner_id: str, slug: str, title: str, description: str = "",
+                      tags: Optional[list[str]] = None) -> str:
+    """
+    Make a skill tree for an owner. Confirm the owner, slug and title with the
+    user first: the slug can never be changed. skill_owners_list names the
+    owners this account may use. Then add skills with skill_create.
+
+    Args:
+        owner_kind: organization, group, private or public, as skill_owners_list answers it.
+        owner_id: The owner's id from skill_owners_list: the organization uuid, the group id, or your own user id for private. Blank for public.
+        slug: The tree's permanent short name: lower case letters, digits and '-', at most 64.
+        title: The tree's title, at most 256 characters.
+        description: Optional. A short description, at most 1024 characters.
+        tags: Optional. Tags, at most 20.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_create(get_client(), owner_kind, owner_id, slug, title,
+                                                         description, tags), indent=2)
+    except Exception as e:
+        logger.error(f"Error creating a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_update(tree_uuid: str, base_commit: str, title: str = "", description: str = "",
+                      tags: Optional[list[str]] = None, change_id: str = "") -> str:
+    """
+    Change a skill tree's title, description or tags as one change. Needs a
+    tree you manage (can_manage in skills_catalog). The slug is permanent and
+    cannot be changed. Confirm the change with the user first.
+
+    Pass the head_commit that skills_catalog (or skills_browse) answered for
+    the tree as base_commit: when the tree changed since, the update is refused
+    with reason conflict, and you read, merge and try again. Only the fields
+    you pass change. A blank title or description is ignored (a description cannot be cleared). Tags replace the current tags; an empty list clears them.
+
+    Every call gets a change_id, returned with the answer. If the answer was
+    lost, call again with the same arguments and that change_id: the change is
+    never made twice. Leave it blank for a new change.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        base_commit: The head_commit skills_catalog answered for this tree.
+        title: Optional. The new title.
+        description: Optional. The new description.
+        tags: Optional. The new tags, replacing the current ones.
+        change_id: Optional. The change_id of an earlier call to retry.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_update(get_client(), tree_uuid, base_commit, title, description,
+                                                         tags, change_id), indent=2)
+    except Exception as e:
+        logger.error(f"Error updating a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_delete(tree_uuid: str) -> str:
+    """
+    Delete a skill tree you manage. The tree can be restored with
+    skill_tree_restore. Confirm with the user first.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_delete(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error deleting a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_restore(tree_uuid: str) -> str:
+    """
+    Restore a deleted skill tree you manage. skill_tree_deleted_list finds it.
+
+    Args:
+        tree_uuid: The deleted skill tree uuid.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_restore(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error restoring a skill tree: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_tree_deleted_list() -> str:
+    """
+    List the deleted skill trees this account manages, newest deletion first,
+    with each one's uuid, title and deletion date. Read only.
+    """
+    try:
+        return json.dumps(_skill_trees.skill_tree_deleted_list(get_client()), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing deleted skill trees: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_inclusion_list(tree_uuid: str) -> str:
+    """
+    List the inclusion decisions that apply to you on a skill tree: which
+    skills or folders the tree, your organizations and your groups exclude or
+    turn off by default, who set each and whether you may change it. A row
+    whose skill or folder no longer exists is marked orphaned. A state is
+    excluded (nobody in that scope can switch the skill on) or off_by_default
+    (off until a person switches it on). Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_inclusion_list(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill inclusion: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_set_inclusion(tree_uuid: str, path: str, state: str, scope_kind: str = "tree",
+                        scope_id: str = "") -> str:
+    """
+    Decide whether a skill, a folder or the whole tree is included, excluded
+    or off by default for a scope: the tree itself, an organization or a
+    group. included means no decision: it removes one, which also clears an
+    orphaned one. excluded means nobody in the scope can switch the skill on.
+    off_by_default means it is off until a person switches it on.
+    You need the right to decide for that scope: skill_scopes_list shows the
+    organizations and groups you may use. Confirm with the user first, because
+    it changes what every member of the scope sees.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        path: The skill or folder path, such as lab/qc. Blank is the whole tree.
+        state: included, excluded or off_by_default.
+        scope_kind: tree (the default), organization or group.
+        scope_id: The organization uuid or group id from skill_scopes_list. Blank for the tree scope.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_set_inclusion(get_client(), tree_uuid, path, state, scope_kind,
+                                                              scope_id), indent=2)
+    except Exception as e:
+        logger.error(f"Error setting skill inclusion: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_set_active(tree_uuid: str, active: str, path: str = "") -> str:
+    """
+    Switch a skill, a folder or a whole tree on or off for yourself only.
+    reset removes your switch. A skill a scope excluded cannot be switched on.
+    Answers whether it is on for you now and, when it is not, the decisions
+    that keep it off. reason is on, excluded (a scope decision, you cannot
+    switch it on), off_by_default (off until you switch it on) or user_off
+    (you switched it, or a folder around it, off). switched_off_at is the
+    path you switched off, blank for the whole tree.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        active: on, off or reset.
+        path: The skill or folder path. Blank is the whole tree.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_set_active(get_client(), tree_uuid, active, path), indent=2)
+    except Exception as e:
+        logger.error(f"Error switching a skill: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_scopes_list(q: str = "") -> str:
+    """
+    List the organizations and groups you may set skill inclusion for, and
+    whether you are on the owner side of each (can_delegate). Needs no tree.
+    At most 50 are listed, with truncated true when more matched: narrow them
+    with q. Read only.
+
+    Args:
+        q: Optional. A part of the organization or group name.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_scopes_list(get_client(), q), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill scopes: {e}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_editors_list(tree_uuid: str) -> str:
+    """
+    List the editors of an organization or group skill tree with their name
+    and email: the people the owner named who may change skills in it besides
+    the tree's managers. Needs the manager of the tree. A private or public
+    tree has no editors (reason not_applicable). Someone who left the owner is
+    no longer listed. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_editors_list(get_client(), tree_uuid), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill editors: {_people_log(e)}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_editor_candidates(tree_uuid: str, q: str = "") -> str:
+    """
+    List the members of a tree's owner who are not editors yet, matched on name
+    or email by q, at most 20, by name. These are the people skill_editor_add
+    can name. Needs the manager of the tree. Read only.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        q: Optional. A part of a name or email, at most 100 characters.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_editor_candidates(get_client(), tree_uuid, q), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing skill editor candidates: {_people_log(e)}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_editor_add(tree_uuid: str, email: str) -> str:
+    """
+    Make a member of the tree's owner an editor of an organization or group
+    skill tree, named by email. The email must match exactly one member who is
+    not an editor yet (case does not matter). Needs the manager of the tree.
+    An editor changes skills in the tree. An editor does not decide what the
+    members of a group see: only the group owner, an organization admin and
+    their delegates do, with skill_set_inclusion. Confirm with the user first.
+    Adding someone who already is an editor answers success and changes
+    nothing (changed false in the data).
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        email: The person's email, as skill_editor_candidates shows it.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_editor_add(get_client(), tree_uuid, email), indent=2)
+    except Exception as e:
+        logger.error(f"Error adding a skill editor: {_people_log(e)}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_editor_remove(tree_uuid: str, email: str) -> str:
+    """
+    Take editing rights on a skill tree away from someone, named by email. The
+    email must match a current editor (skill_editors_list). They keep whatever
+    they may read. Needs the manager of the tree. Confirm with the user first.
+
+    Args:
+        tree_uuid: The skill tree uuid, from skills_catalog.
+        email: The editor's email, as skill_editors_list shows it.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_editor_remove(get_client(), tree_uuid, email), indent=2)
+    except Exception as e:
+        logger.error(f"Error removing a skill editor: {_people_log(e)}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_scope_managers_list(scope_kind: str, scope_id: str) -> str:
+    """
+    List the delegates of an organization or group: members the owner side
+    named so they may set skill inclusion for it (skill_set_inclusion) without
+    being an organization admin or the group owner. Only current members are
+    listed. Needs the owner side: an organization admin, the group owner or a
+    site admin (skill_scopes_list shows can_delegate). Read only.
+
+    Args:
+        scope_kind: organization or group.
+        scope_id: The organization uuid or group id from skill_scopes_list.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_scope_managers_list(get_client(), scope_kind, scope_id), indent=2)
+    except Exception as e:
+        logger.error(f"Error listing scope managers: {_people_log(e)}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_scope_manager_add(scope_kind: str, scope_id: str, email: str) -> str:
+    """
+    Let a member of an organization or group set skill inclusion for it, named
+    by email. The email must match exactly one member who is not a delegate
+    yet (case does not matter). Needs the owner side: an organization admin,
+    the group owner or a site admin. A delegate cannot delegate to others.
+    Confirm with the user first. Adding someone who already is a delegate
+    answers success and changes nothing (changed false in the data).
+
+    Args:
+        scope_kind: organization or group.
+        scope_id: The organization uuid or group id from skill_scopes_list.
+        email: The member's email.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_scope_manager_add(get_client(), scope_kind, scope_id, email), indent=2)
+    except Exception as e:
+        logger.error(f"Error adding a scope manager: {_people_log(e)}")
+        return _skill_error(e)
+
+
+@_tool()
+def skill_scope_manager_remove(scope_kind: str, scope_id: str, email: str) -> str:
+    """
+    Take the right to set skill inclusion for an organization or group away
+    from a delegate, named by email. The email must match a current delegate
+    (skill_scope_managers_list). Decisions they already set stay. Needs the
+    owner side. Confirm with the user first. Removing someone who is a member
+    but no delegate answers success and changes nothing (changed false). A
+    delegate who left the scope no longer appears and holds no delegate rights
+    while outside it, but this tool cannot remove their row.
+
+    Args:
+        scope_kind: organization or group.
+        scope_id: The organization uuid or group id from skill_scopes_list.
+        email: The delegate's email, as skill_scope_managers_list shows it.
+    """
+    try:
+        return json.dumps(_skill_matching.skill_scope_manager_remove(get_client(), scope_kind, scope_id, email),
+                          indent=2)
+    except Exception as e:
+        logger.error(f"Error removing a scope manager: {_people_log(e)}")
         return _skill_error(e)
 
 
@@ -7651,6 +8016,41 @@ _RECIPES = [
         ],
     },
     {
+        "id": "manage_skill_matching",
+        "name": "Share a skill tree and decide what members see",
+        "when": "The user wants a skill tree for their organization or group, "
+                "people who may edit it, or skills switched off for a scope "
+                "or for themselves.",
+        "steps": [
+            "skills_catalog(): the trees this account can read. can_manage "
+            "true means it may change the tree's editors.",
+            "skill_owners_list(): the organizations and groups a tree may be "
+            "made for. skill_tree_create(owner_kind='<kind>', owner_id='<id>', "
+            "slug='<slug>', title='<title>') makes the tree, and skill_create(tree_uuid='<uuid>', "
+            "...) then writes into it.",
+            "skill_editor_add(tree_uuid='<uuid>', email='<email>') lets a "
+            "member of the owner change skills in the tree (confirm with the "
+            "user first). skill_editors_list "
+            "shows who can, and skill_editor_remove takes it away. Private and "
+            "public trees have no editors.",
+            "skill_inclusion_list(tree_uuid='<uuid>') shows which skills or "
+            "folders a scope excludes or turns off by default.",
+            "skill_set_inclusion(tree_uuid='<uuid>', path='<path>', "
+            "state='excluded', scope_kind='organization', scope_id='<id>') "
+            "decides for a whole scope, so confirm with the user first. "
+            "included removes a decision. skill_scopes_list shows the "
+            "organizations and groups this account may decide for.",
+            "A tree editor never decides what the members of a group see: "
+            "only the group owner, an organization admin and their delegates "
+            "set scope rows. They name delegates with skill_scope_manager_add "
+            "(confirm with the user first) "
+            "and list them with skill_scope_managers_list.",
+            "skill_set_active(tree_uuid='<uuid>', active='off', path='<path>') "
+            "switches a skill, a folder or a tree off for the user alone. "
+            "It cannot switch on what a scope excluded.",
+        ],
+    },
+    {
         "id": "change_a_skill",
         "name": "Write or change a skill",
         "when": "The user wants lab knowledge saved as a skill, or a skill "
@@ -7683,6 +8083,9 @@ _RECIPES = [
 ]
 
 _RECIPE_TOPICS = {
+    # Before change_a_skill and use_skills, whose words also match these.
+    "manage_skill_matching": ("manage_skill_matching", "skill inclusion", "switch a skill off", "share a skill tree",
+                              "skill editors", "skill tree editors"),
     # Before use_skills, whose "skill" also matches these.
     "change_a_skill": ("change_a_skill", "write a skill", "save as a skill", "edit a skill", "change a skill",
                        "create a skill", "update a skill", "new skill"),

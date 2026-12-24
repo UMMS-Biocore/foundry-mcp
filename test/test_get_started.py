@@ -77,7 +77,7 @@ class TestGetStarted:
 
     def test_an_unknown_topic_falls_back_to_everything(self):
         parsed = _recipes(topic="quantum teleportation")
-        assert len(parsed["data"]["recipes"]) == 8
+        assert len(parsed["data"]["recipes"]) == 9
         assert "all" in parsed["summary"].lower()
 
     def test_the_knowledge_topic_names_the_knowledge_base_tools(self):
@@ -113,6 +113,18 @@ class TestGetStarted:
         assert steps.rindex("skill_read(") > steps.index("skill_update(")
         for word in ("can_write", "base_commit", "skill_create", "change_id"):
             assert word in steps
+
+    @pytest.mark.parametrize("topic", ["skill inclusion", "switch a skill off", "share a skill tree", "skill editors",
+                                       "manage_skill_matching"])
+    def test_get_started_covers_matching(self, topic):
+        parsed = _recipes(topic=topic)
+        assert [r["id"] for r in parsed["data"]["recipes"]] == ["manage_skill_matching"]
+        steps = " ".join(parsed["data"]["recipes"][0]["steps"])
+        for tool in ("skills_catalog", "skill_owners_list", "skill_tree_create", "skill_editor_add",
+                     "skill_inclusion_list", "skill_set_inclusion", "skill_set_active", "skill_scopes_list"):
+            assert tool in steps
+        assert "never decides what the members of a group see" in steps
+        assert "organization admin" in steps and "delegates" in steps
 
     def test_repeats_the_compute_guardrail(self):
         parsed = _recipes()

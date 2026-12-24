@@ -149,11 +149,28 @@ Find, prepare, check, launch, follow and stop pipeline runs.
 | `skill_versions`      | Every version of a skill, oldest first                        |
 | `skill_diff`          | A unified diff of a skill's files between two versions        |
 | `skill_deleted_list`  | The skills deleted from a tree (editors of the tree only)     |
-| `skill_create`        | Create a skill in a tree you may change                       |
+| `skill_create`        | Create a skill in a tree you may change, or in your own private tree when `tree_uuid` is left blank |
 | `skill_update`        | Write or remove a skill's files as one new version, refused if someone changed it since you read it |
 | `skill_move`          | Move a skill to another folder with the skills nested under it |
 | `skill_delete`        | Delete a skill; a branch needs `include_nested=true`          |
 | `skill_revert`        | Put a skill back to an earlier version, or restore a deleted one |
+| `skill_owners_list`   | The organizations, groups and private or public owners a skill tree may be made for |
+| `skill_tree_create`   | Make a skill tree for an owner                                |
+| `skill_tree_update`   | Change a tree's title, description or tags, refused if someone changed it since you read it |
+| `skill_tree_delete`   | Delete a skill tree you manage                                |
+| `skill_tree_restore`  | Restore a deleted skill tree                                  |
+| `skill_tree_deleted_list` | The deleted skill trees you manage                        |
+| `skill_inclusion_list` | Which skills a tree, your organizations and your groups exclude or turn off by default |
+| `skill_set_inclusion` | Exclude, turn off by default or include a skill, folder or tree for a scope |
+| `skill_set_active`    | Switch a skill, folder or tree on or off for yourself          |
+| `skill_scopes_list`   | The organizations and groups you may set skill inclusion for   |
+| `skill_editors_list`  | The editors of an organization or group tree, with name and email |
+| `skill_editor_candidates` | The owner's members who can be made editors                |
+| `skill_editor_add`    | Make a member of the tree's owner an editor, named by email    |
+| `skill_editor_remove` | Take editing rights away, named by email                       |
+| `skill_scope_managers_list` | The delegates who may set skill inclusion for an organization or group |
+| `skill_scope_manager_add` | Let a member set skill inclusion for the scope, named by email |
+| `skill_scope_manager_remove` | Take that right away, named by email                    |
 | `create_project`      | Create a private project                                       |
 | `list_pipelines`      | Search every pipeline you can read                             |
 | `create_run`          | Create a new run of a pipeline; returns its form, your run environments and a proposed execution directory |

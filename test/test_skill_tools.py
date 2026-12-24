@@ -106,6 +106,7 @@ class TestSkillRead:
         assert data["children"] == [{
             "path": "lab/qc/reads", "name": "reads", "description": "Read level checks", "type": "skill",
             "is_link": False, "has_children": False, "skill_uuid": SKILL, "on": True,
+            "blockers": [],
         }]
         assert data["children_truncated"] is True
         assert data["agents"] == [{"name": "qc-bot", "use_for": "Checking reads"}]
@@ -352,7 +353,8 @@ class TestSkillsBrowse:
         assert sent == [(BROWSE, {"path": "lab", "cursor": "n1", "type": "skill"})]
         child = out["data"]["children"][0]
         assert child == {"path": "lab/qc", "name": "qc", "description": "Quality control", "type": "skill",
-                         "is_link": False, "has_children": False, "skill_uuid": SKILL, "on": True}
+                         "is_link": False, "has_children": False, "skill_uuid": SKILL, "on": True,
+                         "blockers": []}
         assert out["data"]["children"][1]["skill_uuid"] is None
         assert out["data"]["next_cursor"] == "n2"
         assert out["data"]["stale"] is False
