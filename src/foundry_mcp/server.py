@@ -2146,6 +2146,26 @@ _SAFE_SEGMENT = re.compile(r"[^A-Za-z0-9._-]")
 _LOGIN_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 
+# The stored Environment Variables of a run environment. Tool output is kept in
+# chat transcripts and no caller needs these values, so they are never returned.
+_RUN_ENV_HIDDEN_FIELDS = ("variable", "bashVariable")
+
+
+def _hide_run_environment_variables(details):
+    """The run details without the stored variables of any run environment."""
+    if not isinstance(details, dict) or not isinstance(details.get("runEnvironment"), dict):
+        return details
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items() if k not in _RUN_ENV_HIDDEN_FIELDS}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        return value
+
+    return {**details, "runEnvironment": clean(details["runEnvironment"])}
+
+
 def _compact_run_environment(env):
     """The run environment fields a user picks by, without scheduler internals."""
     return {key: env.get(key) for key in _RUN_ENV_FIELDS}
@@ -2248,9 +2268,9 @@ def get_run_details(run_id: str, verbose: bool = False, fields: list = None) -> 
     """
     try:
         via_client = get_client()
-        details = via_client.call(
+        details = _hide_run_environment_variables(via_client.call(
             method="GET", endpoint=f"/api/v1/run/{run_id}/details"
-        )
+        ))
         if isinstance(fields, str):
             fields = [fields]
         if fields:
