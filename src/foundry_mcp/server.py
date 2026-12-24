@@ -1255,6 +1255,25 @@ def load_file(
         return json.dumps({"error": message})
 
 
+_SDK_UPLOAD_ERROR = re.compile(
+    r"\A(?P<failed>Failed to upload file to report: )?(?:Error \d+: )?(?P<refused>Bad Request: )?"
+)
+
+
+def _upload_error_text(text: str) -> str:
+    """
+    The server's own reason for a failed upload, without the SDK's wrapping.
+
+    A text the SDK did not wrap is returned unchanged.
+    """
+    found = _SDK_UPLOAD_ERROR.match(text)
+    if found["refused"]:
+        return "Upload refused: " + text[found.end():]
+    if found["failed"]:
+        return "Upload failed: " + text[found.end():]
+    return text
+
+
 @_tool()
 def upload_file(report_id: str, file_name: str, file_content_base64: str, remote_dir: str) -> str:
     """
@@ -1357,6 +1376,10 @@ def upload_file(report_id: str, file_name: str, file_content_base64: str, remote
             # An error answer is an error, never a success. The server refuses a folder the report
             # does not list and names the valid ones in its message.
             if isinstance(result, dict) and (result.get("error") or result.get("success") is False):
+                if result.get("success") is False:
+                    for key in ("error", "message"):
+                        if isinstance(result.get(key), str):
+                            result[key] = _upload_error_text(result[key])
                 if not result.get("error"):
                     result = {"error": result.get("message") or "Upload failed", **result}
                 result.setdefault("hint", "Use get_report_dirs(report_id) to find the report's upload folders")
