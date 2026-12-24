@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- **`get_run_log`** starts its summary with the server's plain explanation of a
+  failure it recognises, for example a Java that is too new for the run's
+  Nextflow, and returns it as `data.explanation`. A server that sends none
+  gives the same answer as before.
+
 ### Fixed
 - **`get_run_details`** no longer returns the stored variables of a run
   environment (`variable` and `bashVariable`) with `verbose=True` or

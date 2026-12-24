@@ -1800,6 +1800,15 @@ def _pick_diagnostic_log(logs):
     return stub if stub else (None, None)
 
 
+def _log_explanation(logs):
+    """The server's plain explanation of a failure it recognised, or None."""
+    for entry in logs:
+        text = entry.get("explanation") if isinstance(entry, dict) else None
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return None
+
+
 # get_run_log lists at most this many failed tasks, each with at most this many
 # lines of its error output. A run with dozens of failed shards would otherwise
 # bury the log tail under repeats of the same error.
@@ -1907,6 +1916,9 @@ def get_run_log(run_id: str, attempt_id: int = None) -> str:
     data.failed_tasks names each one (at most 5) with the last lines of its
     error output and its work directory, so the failing step is visible even
     when the log tail is the launcher script.
+
+    When the server recognises the failure, data.explanation says in plain
+    words what went wrong and what to change; the summary starts with it.
     """
     try:
         via_client = get_client()
@@ -1975,6 +1987,10 @@ def get_run_log(run_id: str, attempt_id: int = None) -> str:
             summary = (f"{label}: {names}{more}. Their error output is in "
                        f"data.failed_tasks. " + summary)
             data.update(failed)
+        explanation = _log_explanation(logs)
+        if explanation:
+            summary = f"{explanation} {summary}"
+            data = {"explanation": explanation, **data}
 
         result = envelope(
             summary=summary,
