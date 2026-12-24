@@ -146,18 +146,20 @@ def _client(stored=STORED, user=None):
     def call(method, endpoint, **kwargs):
         if endpoint == "/api/v1/auth/user":
             return dict(user)
-        if endpoint == f"/api/v1/process/{stored['id']}":
+        if method == "GET" and endpoint == f"/api/v1/process/{stored['id']}":
             return json.loads(json.dumps(stored))
+        if method == "PUT" and endpoint == f"/api/v1/process/{stored['id']}":
+            return {"id": 5, "process_group_id": 1, "name": "align"}
         raise AssertionError(f"unexpected call {method} {endpoint}")
 
     client.call.side_effect = call
-    client.process.update_process.return_value = {"id": 5, "name": "align"}
     return client
 
 
 def _sent_body(client):
-    config = client.process.update_process.call_args.args[1]
-    return config.model_dump(mode="json", exclude_none=True, by_alias=True)
+    puts = [c for c in client.call.call_args_list if c.args[:1] == ("PUT",)]
+    assert len(puts) == 1
+    return puts[0].kwargs["data"]
 
 
 class TestUpdateProcessTool:

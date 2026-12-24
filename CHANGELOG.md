@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+- **`create_process`** and **`update_process`** pass `gpus`, `gpu_memory_gb`,
+  `cpus`, `memory_gb` and `time_min` to the API. The SDK models dropped them, so
+  a process created with GPUs was stored with none. A field left out keeps the
+  stored value on update; `null` clears `gpu_memory_gb`, `cpus`, `memory_gb` or
+  `time_min`. A value the server would refuse (a negative or non-integer
+  number) is refused before anything is sent.
+- **`get_process_details`** (and the answers of both save tools) return those
+  fields when the server sends them.
+
 ### Changed
 - **`create_process`**, **`duplicate_process`** and **`create_pipeline`** send an
   `Idempotency-Key` header, one new key per tool call. A dropped connection, a
