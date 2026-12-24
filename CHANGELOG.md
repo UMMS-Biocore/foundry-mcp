@@ -9,6 +9,8 @@
   gives the same answer as before.
 
 ### Fixed
+- **`upload_file`** shows the server's own reason for a refused upload, as
+  `Upload refused: ...`, without the SDK's wrapping text and error code.
 - **`get_run_details`** no longer returns the stored variables of a run
   environment (`variable` and `bashVariable`) with `verbose=True` or
   `fields=["runEnvironment"]`. Every other field is unchanged.

@@ -35,6 +35,39 @@ def test_success_false_becomes_an_error_with_the_server_message():
     assert "get_report_dirs" in out["hint"]
 
 
+def _refusal(message):
+    return _upload(_client(upload_result={"success": False, "message": message, "file_id": None}))
+
+
+def test_refusal_reads_as_the_server_message_without_the_sdk_prefix():
+    out = _refusal(
+        'Failed to upload file to report: Error 302: Bad Request: "preview-check" is not an upload '
+        "folder of this report. Valid folders: fastqc, multiqc."
+    )
+    wanted = (
+        'Upload refused: "preview-check" is not an upload folder of this report. '
+        "Valid folders: fastqc, multiqc."
+    )
+    assert out["error"] == wanted
+    assert out["message"] == wanted
+    assert "get_report_dirs" in out["hint"]
+
+
+def test_other_sdk_failure_reads_as_upload_failed():
+    out = _refusal("Failed to upload file to report: Error 1001: boom")
+    assert out["error"] == out["message"] == "Upload failed: boom"
+
+
+def test_prefixed_message_without_a_code_reads_as_upload_failed():
+    out = _refusal("Failed to upload file to report: boom")
+    assert out["error"] == out["message"] == "Upload failed: boom"
+
+
+def test_plain_message_is_unchanged():
+    out = _refusal("Report is locked. Error 5: see Bad Request: log")
+    assert out["error"] == out["message"] == "Report is locked. Error 5: see Bad Request: log"
+
+
 def test_error_key_is_kept_as_an_error():
     out = _upload(_client(upload_result={"error": "refused"}))
     assert out["error"] == "refused"
