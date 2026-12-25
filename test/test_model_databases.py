@@ -235,14 +235,6 @@ def test_only_ids_are_kept_from_a_process_list(tool):
     assert PATH not in json.dumps(out)
 
 
-def test_update_process_sends_no_model_database_list():
-    """The server keeps the stored list when the save leaves the field out."""
-    client = _process_client(NEEDS)
-    with patch.object(server, "get_client", return_value=client):
-        server.update_process("5", {**PROCESS_DATA, "modelDatabases": []})
-    assert "modelDatabases" not in client.put_body
-
-
 @pytest.mark.parametrize("tool", [server.initiate_run, server.list_run_environments, server.get_process_details])
 def test_the_tool_help_mentions_model_databases(tool):
     assert "model database" in " ".join(tool.__doc__.split())

@@ -19,6 +19,13 @@
   sends no such field, and none is added.
 
 ### Fixed
+- **`create_process`** and **`update_process`** pass `modelDatabases` to the
+  API. The SDK models dropped it, so a process was saved without it and failed
+  at launch. A field left out keeps the stored list on update, `[]` clears it,
+  and anything but a list of strings (`null` included) is refused before
+  anything is sent. A refusal shows the server's own reason. If a save succeeds
+  but the answer does not show the list asked for, the result carries
+  `modelDatabasesWarning`.
 - **`upload_file`** shows the server's own reason for a refused upload, as
   `Upload refused: ...`, without the SDK's wrapping text and error code.
 - **`get_run_details`** no longer returns the stored variables of a run
