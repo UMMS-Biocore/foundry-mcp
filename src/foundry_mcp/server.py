@@ -9132,10 +9132,51 @@ def _process_resources(process_data: dict) -> dict:
     return found
 
 
+def _process_model_databases(process_data: dict) -> dict:
+    """
+    The modelDatabases of a process request, which the SDK's ProcessConfig
+    drops too. Left out stays out, so the server keeps the stored list on
+    update, and an empty list clears it. Which ids exist, and who may set them,
+    is for the server to say. Raises ValueError for anything but a list of
+    strings, null included, which the server does not accept.
+    """
+    if "modelDatabases" not in process_data:
+        return {}
+    value = process_data["modelDatabases"]
+    if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
+        raise ValueError(
+            "modelDatabases must be a list of strings (send [] to clear the list, "
+            "or leave the field out to keep it)"
+        )
+    return {"modelDatabases": value}
+
+
+def _with_unsaved_model_databases(result, raw, sent: dict):
+    """
+    Add a warning when a successful save did not store the modelDatabases sent,
+    as with a server that ignores the field. Not an error: the process is saved,
+    and repeating a create would make a second one.
+    """
+    if "modelDatabases" not in sent or not isinstance(result, dict):
+        return result
+    asked = sent["modelDatabases"]
+    stored = _model_database_ids(raw.get("modelDatabases"))
+    if stored is not None and set(stored) == set(asked):
+        return result
+    answered = "no list" if stored is None else json.dumps(stored)
+    result["modelDatabasesWarning"] = (
+        f"The process was saved, but its model databases were not: {json.dumps(asked)} was sent "
+        f"and the server answered with {answered}. This server may not support model databases. "
+        "Do not create the process again. To retry only this field, use update_process on the saved id."
+    )
+    return result
+
+
 def _process_resources_or_error(process_data: dict):
-    """(resources, None), or (None, a JSON error string) for an invalid value."""
+    """(resource and model database fields, None), or (None, a JSON error string)
+    for an invalid value."""
     try:
-        return _process_resources(process_data), None
+        return {**_process_resources(process_data), **_process_model_databases(process_data)}, None
     except ValueError as e:
         return None, json.dumps({"error": f"Invalid process configuration: {e}"}, indent=2)
 
@@ -9152,6 +9193,11 @@ def create_process(process_data: dict) -> str:
     null), cpus, memory_gb and time_min (defaults each task requests, or null).
     A process with gpus above 0 gets the GPU cluster option and runs with GPU
     access.
+
+    Optional modelDatabases in process_data: a list of the ids of the model
+    databases a run environment has to declare. Left out or [] means none. The
+    server decides which ids exist and who may set them. If the answer has
+    modelDatabasesWarning, the process was saved without that list.
     """
     try:
         via_client = get_client()
@@ -9184,6 +9230,7 @@ def create_process(process_data: dict) -> str:
             )
             process = _validated_process(body)
             result = _with_process_resources(serialize_response(process), body)
+            result = _with_unsaved_model_databases(result, body, resources)
             return json.dumps(result, indent=2)
         except ToolError:
             raise
@@ -9242,6 +9289,11 @@ def update_process(process_id: str, process_data: dict) -> str:
     (task defaults, or null). A field left out keeps the stored value; null
     clears gpu_memory_gb, cpus, memory_gb or time_min. To change only the GPU
     settings, send the required fields unchanged plus gpus and gpu_memory_gb.
+
+    modelDatabases, optional: a list of the ids of the model databases a run
+    environment has to declare. Left out keeps the stored list; [] clears it.
+    The server decides which ids exist and who may set them. If the answer has
+    modelDatabasesWarning, the process was saved but that list was not.
     """
     try:
         via_client = get_client()
@@ -9347,6 +9399,7 @@ def update_process(process_id: str, process_data: dict) -> str:
             raw = via_client.call("PUT", f"/api/v1/process/{process_id}", data=put_body)
             updated = _validated_process(raw)
             result = _with_process_resources(serialize_response(updated), raw)
+            result = _with_unsaved_model_databases(result, raw, resources)
             if isinstance(result, dict):
                 result["port_changes"] = port_changes
                 if updated_as_admin_for is not None:
@@ -9355,6 +9408,12 @@ def update_process(process_id: str, process_data: dict) -> str:
         except ToolError:
             raise
         except Exception as e:
+            # The SDK's message for a 403 names only the status, which would
+            # hide why the server refused the model databases.
+            refusal = _server_refusal(e) if "modelDatabases" in resources else None
+            if refusal:
+                logger.error(f"Error updating process: {refusal}")
+                return json.dumps(refusal, indent=2)
             error_details = {
                 "error": str(e),
                 "error_type": type(e).__name__,
