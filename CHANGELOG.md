@@ -22,6 +22,10 @@
   declaring the databases.
 
 ### Fixed
+- **`update_process` no longer deletes a port because the request left it out.**
+  A port list that leaves out a stored port is refused, and nothing is saved.
+  To delete ports, list their ids in `removeParameterIds`; the port lists may
+  then be left out.
 - **`create_process`** and **`update_process`** pass `modelDatabases` to the
   API. The SDK models dropped it, so a process was saved without it and failed
   at launch. A field left out keeps the stored list on update, `[]` clears it,

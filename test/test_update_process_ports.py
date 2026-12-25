@@ -138,6 +138,43 @@ class TestBuildUpdateBody:
         assert body["outputParameters"] == []
         assert summary["outputParameters"]["removed"] == ["bam"]
 
+    def test_a_side_that_leaves_out_a_stored_port_is_refused(self):
+        with pytest.raises(PortMergeError, match=r"genome \(id 12\).*removeParameterIds"):
+            build_update_body({**BASE, "inputParameters": [{"id": 11}]}, STORED)
+
+    def test_the_remove_all_flag_does_not_cover_a_side_that_still_has_ports(self):
+        with pytest.raises(PortMergeError, match="removeParameterIds"):
+            build_update_body(
+                {**BASE, "inputParameters": [{"id": 11}], "removeAllInputParameters": True}, STORED)
+
+    def test_a_named_port_is_removed(self):
+        body, summary = build_update_body(
+            {**BASE, "inputParameters": [{"id": 11}], "removeParameterIds": [12]}, STORED)
+        assert [p["id"] for p in body["inputParameters"]] == [11]
+        assert body["removeParameterIds"] == [12]
+        assert summary["inputParameters"]["removed"] == ["genome"]
+
+    def test_a_named_port_is_removed_without_sending_the_lists(self):
+        body, summary = build_update_body({**BASE, "removeParameterIds": [12]}, STORED)
+        assert [p["id"] for p in body["inputParameters"]] == [11]
+        assert [p["id"] for p in body["outputParameters"]] == [21]
+        assert summary["inputParameters"]["removed"] == ["genome"]
+
+    def test_naming_the_last_port_on_a_side_empties_it(self):
+        for lists in ({}, {"outputParameters": []}):
+            body, _ = build_update_body({**BASE, **lists, "removeParameterIds": [21]}, STORED)
+            assert body["outputParameters"] == []
+            assert body["removeAllOutputParameters"] is True
+
+    def test_refuses_to_remove_a_port_the_list_still_contains(self):
+        with pytest.raises(PortMergeError, match="still contains"):
+            build_update_body(
+                {**BASE, "inputParameters": [{"id": 11}, {"id": 12}], "removeParameterIds": [12]}, STORED)
+
+    def test_refuses_to_remove_a_port_that_is_not_stored(self):
+        with pytest.raises(PortMergeError, match="names 99"):
+            build_update_body({**BASE, "removeParameterIds": [99]}, STORED)
+
 
 def _client(stored=STORED, user=None):
     client = MagicMock()
@@ -243,3 +280,41 @@ class TestUpdateProcessTool:
             result = json.loads(server.update_process("5", {**BASE, "inputParameters": []}))
         assert "error" in result
         client.process.update_process.assert_not_called()
+
+    def test_removals_reach_the_server(self):
+        client = _client()
+        with patch.object(server, "get_client", return_value=client):
+            result = json.loads(server.update_process("5", {**BASE, "removeParameterIds": [12]}))
+        assert _sent_body(client)["removeParameterIds"] == [12]
+        assert result["port_changes"]["inputParameters"]["removed"] == ["genome"]
+
+    def test_an_update_without_removals_does_not_send_the_field(self):
+        client = _client()
+        with patch.object(server, "get_client", return_value=client):
+            server.update_process("5", dict(BASE))
+        assert "removeParameterIds" not in _sent_body(client)
+
+    @pytest.mark.parametrize("message, puts", [
+        ('"removeParameterIds" is not allowed', 2),
+        ("This save would delete stored parameters. List their ids in removeParameterIds.", 1),
+    ])
+    def test_retries_without_the_field_only_on_a_server_that_does_not_know_it(self, message, puts):
+        client = _client()
+        answer = client.call.side_effect
+        sent = []
+
+        def call(method, endpoint, **kwargs):
+            if method == "PUT":
+                sent.append(dict(kwargs["data"]))
+                if "removeParameterIds" in kwargs["data"]:
+                    raise RuntimeError(message)
+            return answer(method, endpoint, **kwargs)
+
+        client.call.side_effect = call
+        with patch.object(server, "get_client", return_value=client):
+            result = json.loads(server.update_process("5", {**BASE, "removeParameterIds": [12]}))
+        assert len(sent) == puts
+        assert ("error" in result) == (puts == 1)
+        if puts == 2:
+            assert "removeParameterIds" not in sent[1]
+            assert [p["id"] for p in sent[1]["inputParameters"]] == [11]
