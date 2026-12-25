@@ -22,6 +22,12 @@
   declaring the databases.
 
 ### Fixed
+- **Inactive run environments** are no longer offered. `create_run`,
+  `list_run_environments` and `get_run_details` (with `verbose=True` or
+  `fields=["runEnvironment"]`) leave them out, except the one a run already
+  has selected, which is marked `active: false`. `preflight_run` fails a run
+  whose selected environment is inactive. A server that does not send the
+  flag gives the same answers as before.
 - **`create_process`** and **`update_process`** pass `modelDatabases` to the
   API. The SDK models dropped it, so a process was saved without it and failed
   at launch. A field left out keeps the stored list on update, `[]` clears it,
