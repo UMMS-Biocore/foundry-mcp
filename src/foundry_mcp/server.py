@@ -2245,9 +2245,23 @@ def _with_public_model_databases(shown, source):
     return shown
 
 
+def _is_inactive(environment):
+    """True for a run environment its owner marked inactive: the server keeps it but refuses
+    every new launch on it. A server without the flag sends none, which reads as active."""
+    return isinstance(environment, dict) and environment.get("active") is False
+
+
+def _offered_run_environments(run_env):
+    """The environments to show for a run: the active ones, plus the one it has selected even
+    when inactive, so the caller can see why the run cannot launch."""
+    selected = str(run_env.get("selectedId"))
+    return [e for e in run_env.get("availableList") or []
+            if not _is_inactive(e) or str(e.get("id")) == selected]
+
+
 def _hide_run_environment_variables(details):
-    """The run details without the stored variables of any run environment, and with each
-    one's model databases as {id, declared}."""
+    """The run details without the stored variables of any run environment, with each one's
+    model databases as {id, declared}, and without the inactive ones the run does not use."""
     if not isinstance(details, dict) or "runEnvironment" not in details:
         return details
 
@@ -2260,12 +2274,17 @@ def _hide_run_environment_variables(details):
             return [clean(v) for v in value]
         return value
 
-    return {**details, "runEnvironment": clean(details["runEnvironment"])}
+    block = clean(details["runEnvironment"])
+    if isinstance(block, dict) and isinstance(block.get("availableList"), list):
+        block["availableList"] = _offered_run_environments(block)
+    return {**details, "runEnvironment": block}
 
 
 def _compact_run_environment(environment):
     """The run environment fields a user picks by, without scheduler internals."""
     picked = {key: environment.get(key) for key in _RUN_ENV_FIELDS}
+    if _is_inactive(environment):
+        picked["active"] = False
     return _with_public_model_databases(picked, source=environment)
 
 
@@ -2539,7 +2558,7 @@ def _compact_input_definitions(definitions):
 def _run_form(details, run_name):
     """Everything a user fills before launching a freshly created run."""
     env_block = details.get("runEnvironment") or {}
-    envs = env_block.get("availableList") or []
+    envs = _offered_run_environments(env_block)
     return {
         # As the server returns them (a list for Foundry pipelines, a dict for
         # external ones), so ids and collection fields round-trip into update_run.
@@ -2580,7 +2599,7 @@ def _run_form_envelope(run_id, details, run_name, verb, via_client, full_definit
         # The rest of the form still helps; say plainly what is missing.
         form["input_definitions"] = None
         form["input_definitions_error"] = f"Could not read the pipeline's inputs: {e}"
-    if form["run_environments"]:
+    if any(not _is_inactive(e) for e in form["run_environments"]):
         summary = f"{verb} run {run_id}. Choose a run environment and confirm its execution directory."
     else:
         summary = (
@@ -2899,6 +2918,8 @@ def list_run_environments(run_id: str, full_definitions: bool = False) -> str:
     """
     Show the run environments you can launch this run on, with the proposed
     execution directory for each, plus the run's current form.
+    Inactive environments are left out. One marked active: false is the run's
+    current selection and refuses launches: choose another.
     input_definitions is compact (name, required, default, type) by default;
     full_definitions=True adds each input's description and dropdown options.
     An environment's modelDatabases, when the server sends it, says by id
@@ -7547,8 +7568,16 @@ def preflight_run(run_id: str, input_bytes: Optional[int] = None) -> str:
             checks.append(forms)
 
         # A run created from scratch launches only once both are saved.
-        usable_ids = {e.get("id") for e in run_env.get("availableList") or []}
-        if not usable_ids:
+        available = run_env.get("availableList") or []
+        usable_ids = {e.get("id") for e in available if not _is_inactive(e)}
+        if any(_is_inactive(e) and e.get("id") == cluster_id for e in available):
+            checks.append(_preflight_check(
+                "run_environment", "fail",
+                f"The selected run environment {cluster_id} is inactive, so a launch would be refused.",
+                "Pick another one from list_run_environments(run_id) and save it with "
+                "update_run(run_environment_id=...), or ask its owner to make it active again.",
+            ))
+        elif not usable_ids:
             checks.append(_preflight_check(
                 "run_environment", "fail", "You have no run environment you can launch on.",
                 "Add one under your profile's run environments, or ask your "

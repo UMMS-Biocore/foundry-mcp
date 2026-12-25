@@ -22,6 +22,12 @@
   declaring the databases.
 
 ### Fixed
+- **Inactive run environments** are no longer offered. `create_run`,
+  `list_run_environments` and `get_run_details` (with `verbose=True` or
+  `fields=["runEnvironment"]`) leave them out, except the one a run already
+  has selected, which is marked `active: false`. `preflight_run` fails a run
+  whose selected environment is inactive. A server that does not send the
+  flag gives the same answers as before.
 - **`update_process` no longer deletes a port because the request left it out.**
   A port list that leaves out a stored port is refused, and nothing is saved.
   To delete ports, list their ids in `removeParameterIds`; the port lists may
