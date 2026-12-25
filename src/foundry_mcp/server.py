@@ -52,7 +52,7 @@ from .config import (
 )
 from .utils import serialize_response, MCP_TOKEN_PREFIX, remove_none, envelope, tail_text
 from .log import get_logger, get_uvicorn_log_config, mask_token
-from .process_ports import PortMergeError, build_update_body
+from .process_ports import PortMergeError, build_update_body, REMOVE_IDS
 from .tool_annotations import annotations_for
 from . import accessions as _accessions
 from . import hpc_apps as _hpc_apps
@@ -9206,6 +9206,12 @@ def create_process(process_data: dict) -> str:
         return json.dumps({"error": str(e)})
 
 
+def _refuses_unknown_field(error: Exception, field: str) -> bool:
+    """Whether the server refused the request because it does not know the field."""
+    text = f"{error} {getattr(getattr(error, 'response', None), 'text', '')}"
+    return field in text and "is not allowed" in text
+
+
 @_tool()
 def update_process(process_id: str, process_data: dict) -> str:
     """
@@ -9215,8 +9221,11 @@ def update_process(process_id: str, process_data: dict) -> str:
     Ports (inputParameters / outputParameters):
     - Leave a side out to keep its ports exactly as stored. A script-only edit
       needs neither list.
-    - A side you send REPLACES every port on that side: stored ports you leave
-      out of the list are deleted.
+    - A side you send must contain every stored port you want to keep. If it
+      leaves one out, nothing is saved, unless you name that port's id in
+      removeParameterIds.
+    - To delete ports, list their ids in removeParameterIds, for example
+      {"removeParameterIds": [12]}. The port lists themselves may be left out.
     - Each port you send is matched to a stored port by its "id", or else by
       its displayName, and that stored port is updated in place, keeping its id
       and any field you did not set (such as an output's regEx). Ports that
@@ -9323,6 +9332,8 @@ def update_process(process_id: str, process_data: dict) -> str:
 
         try:
             cleaned_data, port_changes = build_update_body(cleaned_data, existing_data)
+            # Kept apart: the SDK model drops fields it does not know.
+            port_removals = cleaned_data.pop(REMOVE_IDS, [])
         except PortMergeError as e:
             return json.dumps({
                 "error": "Ports could not be applied",
@@ -9344,7 +9355,18 @@ def update_process(process_id: str, process_data: dict) -> str:
             # Sent directly, not through the SDK's update_process: that dumps
             # the model and so drops the resource fields.
             put_body = {**process_config.model_dump(mode="json", exclude_none=True, by_alias=True), **resources}
-            raw = via_client.call("PUT", f"/api/v1/process/{process_id}", data=put_body)
+            if port_removals:
+                put_body[REMOVE_IDS] = port_removals
+            try:
+                raw = via_client.call("PUT", f"/api/v1/process/{process_id}", data=put_body)
+            except Exception as e:
+                # A server from before this field refuses it as unknown, before
+                # it saves anything. The removals were checked above, so the
+                # same save without the field does what the caller asked.
+                if not port_removals or not _refuses_unknown_field(e, REMOVE_IDS):
+                    raise
+                put_body.pop(REMOVE_IDS)
+                raw = via_client.call("PUT", f"/api/v1/process/{process_id}", data=put_body)
             updated = _validated_process(raw)
             result = _with_process_resources(serialize_response(updated), raw)
             if isinstance(result, dict):

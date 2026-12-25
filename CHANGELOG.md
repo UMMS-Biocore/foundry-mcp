@@ -19,6 +19,10 @@
   sends no such field, and none is added.
 
 ### Fixed
+- **`update_process` no longer deletes a port because the request left it out.**
+  A port list that leaves out a stored port is refused, and nothing is saved.
+  To delete ports, list their ids in `removeParameterIds`; the port lists may
+  then be left out.
 - **`upload_file`** shows the server's own reason for a refused upload, as
   `Upload refused: ...`, without the SDK's wrapping text and error code.
 - **`get_run_details`** no longer returns the stored variables of a run
