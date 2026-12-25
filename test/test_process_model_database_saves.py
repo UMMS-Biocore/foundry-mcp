@@ -146,7 +146,7 @@ def test_a_malformed_list_sends_nothing(tool, bad):
 
 
 REFUSALS = [
-    (403, "modelDatabases needs the Model Smith feature."),
+    (403, "modelDatabases is not available for this account."),
     (400, '"modelDatabases[0]" is not a known model database'),
 ]
 
