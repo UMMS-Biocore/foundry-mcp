@@ -2221,12 +2221,23 @@ def _model_database_ids(value):
     return _kept_model_databases(value, lambda entry: entry if _is_model_database_id(entry) else None)
 
 
+_EXECUTOR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ]{0,31}")
+
+
+def _unsupported_executor(value):
+    """The executor that cannot mount any model database, or None to leave the field out. Only
+    a short single line name is passed on, so a path or free text never is."""
+    return value if isinstance(value, str) and _EXECUTOR_NAME.fullmatch(value) else None
+
+
 def _with_public_model_databases(shown, source):
-    """`shown` with the model databases of `source` as {id, declared} and the ids of its
-    shortfall (needed by the run, and a launch here would be refused), each only if readable."""
+    """`shown` with the model databases of `source` as {id, declared}, the ids of its
+    shortfall (needed by the run, and a launch here would be refused) and the executor that
+    cannot use any model database, each only if readable."""
     for name, value in (
         ("modelDatabases", _kept_model_databases(source.get("modelDatabases"), _declaration)),
         ("modelDatabaseShortfall", _model_database_ids(source.get("modelDatabaseShortfall"))),
+        ("modelDatabaseUnsupportedBy", _unsupported_executor(source.get("modelDatabaseUnsupportedBy"))),
     ):
         shown.pop(name, None)
         if value is not None:
@@ -2356,7 +2367,9 @@ def get_run_details(run_id: str, verbose: bool = False, fields: list = None) -> 
     Where the server has model databases, each run environment in that
     verbose or runEnvironment output (not in the default summary) lists
     modelDatabases ({id, declared}), and modelDatabaseShortfall, the ids this
-    run needs for which a launch there would be refused.
+    run needs for which a launch there would be refused. When that is because
+    the environment's executor cannot use model databases at all,
+    modelDatabaseUnsupportedBy names the executor: choose another environment.
     """
     try:
         via_client = get_client()
@@ -2890,7 +2903,9 @@ def list_run_environments(run_id: str, full_definitions: bool = False) -> str:
     full_definitions=True adds each input's description and dropdown options.
     An environment's modelDatabases, when the server sends it, says by id
     which model database it has declared. modelDatabaseShortfall lists the
-    ids this run needs for which a launch there would be refused.
+    ids this run needs for which a launch there would be refused. When that is
+    because the environment's executor cannot use model databases at all,
+    modelDatabaseUnsupportedBy names the executor: choose another environment.
     """
     try:
         via_client = get_client()
@@ -3628,7 +3643,7 @@ def initiate_run(run_id: str, run_type: str = "newrun") -> str:
     (it can take minutes to hours and consumes cluster time) — always confirm
     with the user before calling. A launch is refused when a needed model
     database is not declared, or its declaration is not approved, on the run
-    environment.
+    environment, or when that environment's executor cannot use model databases.
     """
     try:
         if run_type not in _VALID_RUN_TYPES:
@@ -7554,9 +7569,19 @@ def preflight_run(run_id: str, input_bytes: Optional[int] = None) -> str:
             ))
         else:
             checks.append(_preflight_check("run_environment", "pass", f"Run environment {cluster_id} is selected."))
-            short = next((_model_database_ids(e.get("modelDatabaseShortfall"))
-                          for e in run_env.get("availableList") or [] if e.get("id") == cluster_id), None)
-            if short:
+            selected = next((e for e in run_env.get("availableList") or [] if e.get("id") == cluster_id), {})
+            short = _model_database_ids(selected.get("modelDatabaseShortfall"))
+            unsupported_by = _unsupported_executor(selected.get("modelDatabaseUnsupportedBy"))
+            if short and unsupported_by:
+                checks.append(_preflight_check(
+                    "model_databases", "fail",
+                    f"This run needs model database(s) {', '.join(short)}, but run environment {cluster_id} "
+                    f"cannot use model databases: its executor ({unsupported_by}) cannot mount them. "
+                    "A launch would be refused.",
+                    "Choose another run environment from list_run_environments(run_id) and save it with "
+                    "update_run(run_environment_id=...).",
+                ))
+            elif short:
                 checks.append(_preflight_check(
                     "model_databases", "fail",
                     f"This run needs model database(s) {', '.join(short)}, which are not declared, or whose "

@@ -16,7 +16,10 @@
   `modelDatabaseShortfall`, the ids for which a launch there would be refused.
   `preflight_run` fails a run whose chosen environment has such a shortfall.
   The directory of a database is never returned. A server without the feature
-  sends no such field, and none is added.
+  sends no such field, and none is added. When an environment's executor cannot
+  use any model database, the server's `modelDatabaseUnsupportedBy` names it,
+  and `preflight_run` advises choosing another run environment instead of
+  declaring the databases.
 
 ### Fixed
 - **`create_process`** and **`update_process`** pass `modelDatabases` to the
