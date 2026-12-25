@@ -7,6 +7,13 @@
   failure it recognises, for example a Java that is too new for the run's
   Nextflow, and returns it as `data.explanation`. A server that sends none
   gives the same answer as before.
+- **Model databases.** `get_process_details`, `get_process_revisions` and the
+  answers of `create_process`, `update_process` and `duplicate_process` list
+  the model databases a process needs (`modelDatabases`, ids). `create_run`,
+  `list_run_environments` and `get_run_details` show which of them each run
+  environment has declared (`id` and `declared`). The directory of a database is
+  never returned. A server without the feature sends no such field, and none is
+  added.
 
 ### Fixed
 - **`upload_file`** shows the server's own reason for a refused upload, as
