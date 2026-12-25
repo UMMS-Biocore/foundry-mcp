@@ -2216,12 +2216,21 @@ def _declaration(entry):
     return {"id": entry["id"], "declared": entry["declared"]}
 
 
+def _model_database_ids(value):
+    """The ids of a list of model database ids, or None to leave the field out."""
+    return _kept_model_databases(value, lambda entry: entry if _is_model_database_id(entry) else None)
+
+
 def _with_public_model_databases(shown, source):
-    """`shown` with the model databases of `source` as {id, declared}, or without the field."""
-    shown.pop("modelDatabases", None)
-    databases = _kept_model_databases(source.get("modelDatabases"), _declaration)
-    if databases is not None:
-        shown["modelDatabases"] = databases
+    """`shown` with the model databases of `source` as {id, declared} and the ids of its
+    shortfall (needed by the run, and a launch here would be refused), each only if readable."""
+    for name, value in (
+        ("modelDatabases", _kept_model_databases(source.get("modelDatabases"), _declaration)),
+        ("modelDatabaseShortfall", _model_database_ids(source.get("modelDatabaseShortfall"))),
+    ):
+        shown.pop(name, None)
+        if value is not None:
+            shown[name] = value
     return shown
 
 
@@ -2343,6 +2352,11 @@ def get_run_details(run_id: str, verbose: bool = False, fields: list = None) -> 
     process settings), advancedSettings (scheduler resources and run
     options), runEnvironment (selectedId and availableList), launchDirectory,
     mainPipeline, project, name, permission, groupId, runUUID.
+
+    Where the server has model databases, each run environment in that
+    verbose or runEnvironment output (not in the default summary) lists
+    modelDatabases ({id, declared}), and modelDatabaseShortfall, the ids this
+    run needs for which a launch there would be refused.
     """
     try:
         via_client = get_client()
@@ -2875,7 +2889,8 @@ def list_run_environments(run_id: str, full_definitions: bool = False) -> str:
     input_definitions is compact (name, required, default, type) by default;
     full_definitions=True adds each input's description and dropdown options.
     An environment's modelDatabases, when the server sends it, says by id
-    which model database it has declared.
+    which model database it has declared. modelDatabaseShortfall lists the
+    ids this run needs for which a launch there would be refused.
     """
     try:
         via_client = get_client()
@@ -3611,8 +3626,9 @@ def initiate_run(run_id: str, run_type: str = "newrun") -> str:
     the node is starting and the run launches in the background once it is
     ready (check it with get_run). This LAUNCHES real HPC compute
     (it can take minutes to hours and consumes cluster time) — always confirm
-    with the user before calling. A launch is refused when a process needs a
-    model database that the run environment has not declared.
+    with the user before calling. A launch is refused when a needed model
+    database is not declared, or its declaration is not approved, on the run
+    environment.
     """
     try:
         if run_type not in _VALID_RUN_TYPES:
@@ -7538,6 +7554,16 @@ def preflight_run(run_id: str, input_bytes: Optional[int] = None) -> str:
             ))
         else:
             checks.append(_preflight_check("run_environment", "pass", f"Run environment {cluster_id} is selected."))
+            short = next((_model_database_ids(e.get("modelDatabaseShortfall"))
+                          for e in run_env.get("availableList") or [] if e.get("id") == cluster_id), None)
+            if short:
+                checks.append(_preflight_check(
+                    "model_databases", "fail",
+                    f"This run needs model database(s) {', '.join(short)}, which are not declared, or whose "
+                    f"declaration is not approved, on run environment {cluster_id}. A launch would be refused.",
+                    "Ask the environment owner to declare them in an approved directory, or pick another "
+                    "environment from list_run_environments(run_id).",
+                ))
         checks.append(
             _preflight_check("execution_directory", "pass", f"Execution directory is {launch_dir}.")
             if launch_dir else
@@ -8744,20 +8770,36 @@ def get_process_revisions(process_id: str) -> str:
     the ids of the model databases it needs, when the server sends it.
     """
     try:
+        process_id = _process_id_path(process_id)
+    except ValueError as e:
+        return json.dumps({"error": str(e)})
+    try:
         via_client = get_client()
         logger.info(f"Getting revisions for process {process_id}")
-        
+
         # Read the raw answer: the SDK response model drops modelDatabases.
-        raw = via_client.call(method="GET", endpoint=f"/api/v1/process/{_process_id_path(process_id)}/revisions")
-        result = [
-            _with_model_databases(serialize_response(_validated_process_read(row)), row)
-            for row in raw.get("revisions", [])
-        ]
-        
+        raw = via_client.call(method="GET", endpoint=f"/api/v1/process/{process_id}/revisions")
+        rows = raw.get("revisions", [])
+        if not isinstance(rows, list):
+            raise ValueError("the server's answer holds no list of revisions")
+        result = [_serialized_revision(process_id, row) for row in rows]
+
         return json.dumps(result, indent=2)
     except Exception as e:
-        logger.error(f"Error getting process revisions: {e}")
-        return json.dumps({"error": str(e)})
+        # The type only: the text of an error can echo stored values.
+        logger.error(f"Error getting revisions for process {process_id}: {type(e).__name__}")
+        return json.dumps({"error": f"Error 1003: Failed to get revisions for process ID {process_id}"})
+
+
+def _serialized_revision(process_id, row):
+    """One revision as the SDK model reads it, or as stored when the model cannot."""
+    try:
+        revision = serialize_response(_validated_process_read(row))
+    except Exception as e:
+        logger.warning(f"A revision of process {process_id} did not match the SDK model "
+                       f"({type(e).__name__}); returning it as stored")
+        revision = serialize_response(row)
+    return _with_model_databases(revision, row)
 
 
 @_tool()
@@ -9049,8 +9091,7 @@ def _with_model_databases(result, raw):
     """Add the ids of the model databases the API says a process needs, which the SDK model drops."""
     if isinstance(result, dict) and isinstance(raw, dict):
         result.pop("modelDatabases", None)
-        ids = _kept_model_databases(raw.get("modelDatabases"),
-                                    lambda entry: entry if _is_model_database_id(entry) else None)
+        ids = _model_database_ids(raw.get("modelDatabases"))
         if ids is not None:
             result["modelDatabases"] = ids
     return result

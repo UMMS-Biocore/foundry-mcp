@@ -10,6 +10,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from viafoundry.process import Process
 
 from foundry_mcp import server
 
@@ -245,3 +246,136 @@ def test_update_process_sends_no_model_database_list():
 @pytest.mark.parametrize("tool", [server.initiate_run, server.list_run_environments, server.get_process_details])
 def test_the_tool_help_mentions_model_databases(tool):
     assert "model database" in " ".join(tool.__doc__.split())
+
+
+def test_the_launch_help_covers_an_unapproved_declaration():
+    assert "not approved" in " ".join(server.initiate_run.__doc__.split())
+
+
+def test_the_run_details_help_says_when_declarations_show():
+    text = " ".join(server.get_run_details.__doc__.split())
+    assert "modelDatabases" in text and "modelDatabaseShortfall" in text
+
+
+# ---------------------------------------------------------------------------
+# Declared, but the launch would be refused (modelDatabaseShortfall)
+# ---------------------------------------------------------------------------
+
+
+def _short_details(shortfall):
+    details = _details()
+    if shortfall is not ...:
+        details["runEnvironment"]["availableList"][0]["modelDatabaseShortfall"] = shortfall
+    return details
+
+
+@pytest.mark.parametrize("tool", sorted(SHOWN_AT))
+@pytest.mark.parametrize("shortfall,expected", [
+    (["db_alpha"], ["db_alpha"]),
+    ([], []),
+    (["db_alpha", PATH, {"path": PATH}, None], ["db_alpha"]),
+])
+def test_the_shortfall_of_an_environment_is_shown_as_ids(tool, shortfall, expected):
+    out = _call_run_tool(tool, _short_details(shortfall))
+    assert PATH not in out
+    assert SHOWN_AT[tool](json.loads(out))["modelDatabaseShortfall"] == expected
+
+
+@pytest.mark.parametrize("tool", sorted(SHOWN_AT))
+@pytest.mark.parametrize("shortfall", [..., None, PATH, 3, [PATH], {"path": PATH}])
+def test_an_absent_or_malformed_shortfall_is_left_out(tool, shortfall):
+    out = _call_run_tool(tool, _short_details(shortfall))
+    assert PATH not in out
+    assert "modelDatabaseShortfall" not in out
+
+
+def _preflight_checks(details):
+    out = _call_run_tool("preflight_run", details)
+    assert PATH not in out
+    return {check["id"]: check for check in json.loads(out)["data"]["checks"]}
+
+
+def test_preflight_fails_on_a_shortfall_of_the_chosen_environment():
+    check = _preflight_checks(_short_details(["db_alpha", PATH, "db_beta"]))["model_databases"]
+    assert set(check) == {"id", "status", "detail", "fix"}
+    assert check["status"] == "fail"
+    assert "db_alpha, db_beta" in check["detail"]
+    assert "not declared" in check["detail"] and "not approved" in check["detail"]
+    assert check["fix"]
+
+
+@pytest.mark.parametrize("shortfall", [..., [], None, PATH, [PATH]])
+def test_preflight_says_nothing_without_a_shortfall(shortfall):
+    assert "model_databases" not in _preflight_checks(_short_details(shortfall))
+
+
+def test_preflight_ignores_the_shortfall_of_another_environment():
+    details = _short_details([])
+    other = {**_run_environment(DECLARATIONS), "id": 8, "modelDatabaseShortfall": ["db_alpha"]}
+    details["runEnvironment"]["availableList"].append(other)
+    assert "model_databases" not in _preflight_checks(details)
+
+
+# ---------------------------------------------------------------------------
+# Revisions
+# ---------------------------------------------------------------------------
+
+MARKER = "stored-row-value"
+
+FULL_ROW = {
+    "id": 5,
+    "process_group_id": 4,
+    "name": "fold",
+    "summary": "Fold",
+    "script": "echo hi",
+    "script_mode": "bash",
+    "owner_id": 1,
+    "perms": 3,
+    "inputs": [],
+    "outputs": [],
+    "a_field_the_sdk_does_not_know": MARKER,
+    "modelDatabases": NEEDS,
+}
+
+
+def _revisions(answer):
+    """get_process_revisions over one server answer (an exception is raised by the call)."""
+    client = MagicMock()
+    if isinstance(answer, Exception):
+        client.call.side_effect = answer
+    else:
+        client.call.return_value = answer
+    with patch.object(server, "get_client", return_value=client):
+        return server.get_process_revisions("5")
+
+
+def test_the_other_revision_fields_are_as_the_sdk_gave_them():
+    sdk_client = MagicMock()
+    sdk_client.call.return_value = {"revisions": [dict(FULL_ROW)]}
+    before = server.serialize_response(Process(sdk_client).get_process_revisions("5"))
+
+    after = json.loads(_revisions({"revisions": [dict(FULL_ROW)]}))
+
+    assert after[0].pop("modelDatabases") == NEEDS
+    assert after == json.loads(json.dumps(before))
+
+
+def test_a_revision_the_sdk_cannot_read_is_returned_as_stored():
+    unreadable = {"id": 6, "name": None, "summary": MARKER, "modelDatabases": ["db_alpha", PATH]}
+
+    out = _revisions({"revisions": [dict(FULL_ROW), unreadable]})
+
+    rows = json.loads(out)
+    assert [row["id"] for row in rows] == [5, 6]
+    assert rows[1] == {"id": 6, "name": None, "summary": MARKER, "modelDatabases": ["db_alpha"]}
+    assert "validation error" not in out
+
+
+@pytest.mark.parametrize("answer", [
+    RuntimeError(MARKER),
+    [MARKER],
+    {"revisions": MARKER},
+    None,
+])
+def test_a_failed_revision_read_names_the_process_and_no_row_value(answer):
+    assert json.loads(_revisions(answer)) == {"error": "Error 1003: Failed to get revisions for process ID 5"}
