@@ -16,13 +16,23 @@
   `modelDatabaseShortfall`, the ids for which a launch there would be refused.
   `preflight_run` fails a run whose chosen environment has such a shortfall.
   The directory of a database is never returned. A server without the feature
-  sends no such field, and none is added.
+  sends no such field, and none is added. When an environment's executor cannot
+  use any model database, the server's `modelDatabaseUnsupportedBy` names it,
+  and `preflight_run` advises choosing another run environment instead of
+  declaring the databases.
 
 ### Fixed
 - **`update_process` no longer deletes a port because the request left it out.**
   A port list that leaves out a stored port is refused, and nothing is saved.
   To delete ports, list their ids in `removeParameterIds`; the port lists may
   then be left out.
+- **`create_process`** and **`update_process`** pass `modelDatabases` to the
+  API. The SDK models dropped it, so a process was saved without it and failed
+  at launch. A field left out keeps the stored list on update, `[]` clears it,
+  and anything but a list of strings (`null` included) is refused before
+  anything is sent. A refusal shows the server's own reason. If a save succeeds
+  but the answer does not show the list asked for, the result carries
+  `modelDatabasesWarning`.
 - **`upload_file`** shows the server's own reason for a refused upload, as
   `Upload refused: ...`, without the SDK's wrapping text and error code.
 - **`get_run_details`** no longer returns the stored variables of a run
