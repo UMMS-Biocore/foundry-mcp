@@ -2221,12 +2221,13 @@ def _model_database_ids(value):
     return _kept_model_databases(value, lambda entry: entry if _is_model_database_id(entry) else None)
 
 
+_EXECUTOR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ]{0,31}")
+
+
 def _unsupported_executor(value):
-    """The executor that cannot mount any model database, or None to leave the field out. An
-    executor name holds no slash, so a value with one is taken for a path and dropped."""
-    if not isinstance(value, str) or not value.strip() or "/" in value or "\\" in value:
-        return None
-    return value
+    """The executor that cannot mount any model database, or None to leave the field out. Only
+    a short single line name is passed on, so a path or free text never is."""
+    return value if isinstance(value, str) and _EXECUTOR_NAME.fullmatch(value) else None
 
 
 def _with_public_model_databases(shown, source):

@@ -320,7 +320,10 @@ def _unsupported_details(reason, shortfall=("db_alpha",)):
     return details
 
 
-NO_REASON = [..., None, "", "   ", 3, True, ["AWS Batch"], {"path": PATH}, PATH]
+NO_REASON = [
+    ..., None, "", "   ", 3, True, ["AWS Batch"], {"path": PATH}, PATH,
+    "a\\b", "~", "C:", "AWS Batch\n", "AWS\nBatch", "a" * 10000,
+]
 
 
 @pytest.mark.parametrize("tool", sorted(SHOWN_AT))
@@ -353,6 +356,16 @@ def test_preflight_says_the_executor_cannot_use_model_databases():
 def test_preflight_without_a_reason_still_advises_declaring(reason):
     check = _preflight_checks(_unsupported_details(reason))["model_databases"]
     assert "not declared" in check["detail"] and "not approved" in check["detail"]
+    assert "declare them in an approved directory" in check["fix"]
+
+
+def test_preflight_ignores_the_reason_of_another_environment():
+    details = _unsupported_details(...)
+    other = {**_run_environment(DECLARATIONS), "id": 8, "modelDatabaseShortfall": ["db_alpha"],
+             "modelDatabaseUnsupportedBy": "AWS Batch"}
+    details["runEnvironment"]["availableList"].append(other)
+    check = _preflight_checks(details)["model_databases"]
+    assert "not declared" in check["detail"] and "AWS Batch" not in check["detail"]
     assert "declare them in an approved directory" in check["fix"]
 
 
