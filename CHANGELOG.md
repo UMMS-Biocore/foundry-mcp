@@ -54,6 +54,12 @@
   fields when the server sends them.
 
 ### Changed
+- **Lab skills need the user's yes.** The server's instructions, the
+  `skill_read` and `skills_catalog` descriptions and the `use_skills` recipe no
+  longer tell a client to look up lab skills on its own and apply them. They
+  say to look when the user asks, to show the whole text, and to follow or save
+  it only after the user says yes. Every `skill_read` answer that carries text
+  starts its `next_steps` with the same rule. The data returned is unchanged.
 - **`skill_create`** takes an optional `tree_uuid`. Left blank, it saves into
   the caller's own private tree, which the first save makes. A person with more
   than one private tree is told to choose one. `skills_catalog` and
