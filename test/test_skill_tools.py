@@ -149,8 +149,6 @@ class TestSkillRead:
         assert all("kind" not in f for f in data["files"])
 
     def test_guidance_says_read_parent_then_one_child(self):
-        assert "parent" in server.SERVER_INSTRUCTIONS
-        assert "child" in server.SERVER_INSTRUCTIONS
         doc = server.skill_read.__doc__
         assert "parent" in doc and "every child" in doc
 
@@ -444,6 +442,61 @@ class TestSkillDeletedList:
 
 
 WALK_ORDER = ["skills_catalog", "skills_browse", "skill_read", "skill_versions", "skill_diff", "skill_deleted_list"]
+
+
+class TestSkillTextNeedsApproval:
+    """Other people write skills, so no text here may send a client to follow
+    one before the user has seen it and said yes."""
+
+    def _reads(self):
+        by_path, _ = _run(server.skill_read, {NODE: _ok(_node())}, tree_uuid=TREE, path="lab/qc")
+        by_uuid, _ = _run(server.skill_read, {FILE: _ok(_file())}, tree_uuid=TREE, skill_uuid=SKILL)
+        a_file, _ = _run(server.skill_read, {FILE: _ok(_file("reference/a.md", "one"))},
+                         tree_uuid=TREE, skill_uuid=SKILL, file="reference/a.md")
+        return [by_path, by_uuid, a_file]
+
+    def test_every_read_says_so_before_any_other_step(self):
+        for out in self._reads():
+            assert out["next_steps"][0] == skills.APPROVAL_SENTENCE
+
+    def test_the_sentence_asks_to_show_and_wait_for_a_yes(self):
+        text = skills.APPROVAL_SENTENCE
+        assert "whole text" in text and "says yes" in text and "Do not follow" in text
+
+    def test_cut_text_is_never_offered_for_use(self):
+        long = "x" * (skills.SKILL_TEXT_MAX + 1)
+        by_path, _ = _run(server.skill_read, {NODE: _ok(_node(body=long))}, tree_uuid=TREE, path="lab/qc")
+        by_uuid, _ = _run(server.skill_read, {FILE: _ok(_file(content=long))}, tree_uuid=TREE, skill_uuid=SKILL)
+        for out in (by_path, by_uuid):
+            assert out["next_steps"][0] == skills.CUT_SENTENCE
+            assert skills.APPROVAL_SENTENCE not in out["next_steps"]
+
+    def test_a_diff_with_text_says_so_too(self):
+        route = f"{BASE}/trees/{TREE}/skills/{SKILL}/diff"
+        out, _ = _run(server.skill_diff, {route: _ok({"from": 1, "to": 2, "diff": "+new"})},
+                      tree_uuid=TREE, skill_uuid=SKILL, from_version="1", to_version="2")
+        assert out["next_steps"] == [skills.APPROVAL_SENTENCE]
+
+    def test_a_folder_has_no_skill_text_to_approve(self):
+        node = _node()
+        node["node"]["skillUuid"] = None
+        out, _ = _run(server.skill_read, {NODE: _ok(node)}, tree_uuid=TREE, path="lab/qc")
+        assert skills.APPROVAL_SENTENCE not in out["next_steps"]
+
+    def test_instructions_look_only_when_asked_and_wait_for_a_yes(self):
+        text = server.SERVER_INSTRUCTIONS
+        assert "only when the user asks" in text
+        assert "whole text" in text and "says yes" in text
+        assert "might be covered" not in text
+
+    def test_tool_text_and_recipe_say_the_same(self):
+        assert "says yes" in server.skill_read.__doc__
+        assert "Start here when a task might" not in server.skills_catalog.__doc__
+        recipe = json.loads(server.get_started(topic="use_skills"))["data"]["recipes"][0]
+        assert "user asks" in recipe["when"]
+        assert "might be covered" not in recipe["when"]
+        steps = " ".join(recipe["steps"])
+        assert "whole text" in steps and "says yes" in steps
 
 
 class TestSkillGuidance:
