@@ -463,6 +463,20 @@ class TestSkillTextNeedsApproval:
         text = skills.APPROVAL_SENTENCE
         assert "whole text" in text and "says yes" in text and "Do not follow" in text
 
+    def test_cut_text_is_never_offered_for_use(self):
+        long = "x" * (skills.SKILL_TEXT_MAX + 1)
+        by_path, _ = _run(server.skill_read, {NODE: _ok(_node(body=long))}, tree_uuid=TREE, path="lab/qc")
+        by_uuid, _ = _run(server.skill_read, {FILE: _ok(_file(content=long))}, tree_uuid=TREE, skill_uuid=SKILL)
+        for out in (by_path, by_uuid):
+            assert out["next_steps"][0] == skills.CUT_SENTENCE
+            assert skills.APPROVAL_SENTENCE not in out["next_steps"]
+
+    def test_a_diff_with_text_says_so_too(self):
+        route = f"{BASE}/trees/{TREE}/skills/{SKILL}/diff"
+        out, _ = _run(server.skill_diff, {route: _ok({"from": 1, "to": 2, "diff": "+new"})},
+                      tree_uuid=TREE, skill_uuid=SKILL, from_version="1", to_version="2")
+        assert out["next_steps"] == [skills.APPROVAL_SENTENCE]
+
     def test_a_folder_has_no_skill_text_to_approve(self):
         node = _node()
         node["node"]["skillUuid"] = None
